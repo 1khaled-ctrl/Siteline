@@ -390,6 +390,22 @@ body {
     inset 0 1px 0 rgb(255 255 255 / 0.1);
 }
 
+/* The Mars and Earth search boxes: the browser's grey suggestion for a partial name can run under the clear (×) and
+   list (▾) icons at the box's end. The ▾ gets the box's colour with a soft edge reaching back past the ×, so that text
+   fades out before the icons; the × is drawn above it, unchanged. */
+search input[list]::-webkit-calendar-picker-indicator {
+  position: relative;
+  z-index: 1;
+  background-color: var(--color-panel-raised);
+  box-shadow:
+    -18px 0 10px 10px var(--color-panel-raised),
+    12px 0 0 10px var(--color-panel-raised);
+}
+search input[list]::-webkit-search-cancel-button {
+  position: relative;
+  z-index: 2;
+}
+
 /* Callouts: glass cards in the scene, each with a leader line to the exact point it describes. Each has an arrow that
    folds it down to its title. */
 .callout-fold {
