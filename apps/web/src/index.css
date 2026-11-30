@@ -423,6 +423,14 @@ body {
   transform-origin: 0 0;
   will-change: transform, opacity;
 }
+/* An open card's fold arrow sits in its top corner: keep the header row (and its "Fly there") clear of it. */
+.callout:not([data-folded]) {
+  padding-inline-end: 36px;
+}
+/* Level with the header row's middle, where a 28px "Fly there" pill sits. */
+.callout:not([data-folded]) > .callout-fold {
+  top: 13px;
+}
 .callout-mark {
   --tone: var(--color-accent);
 }
