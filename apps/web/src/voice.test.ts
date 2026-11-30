@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
-import { bestVoice, isGoodbye, speakAsLuna, speakable } from './voice';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  bestVoice,
+  CONFIRM_MS,
+  confirmWindow,
+  isGoodbye,
+  prepareLuna,
+  sentences,
+  speakAsLuna,
+  speakable,
+} from './voice';
 
 describe('speakable', () => {
   it('drops emoji and turns lines into sentences', () => {
@@ -64,5 +73,72 @@ describe('speakAsLuna', () => {
     expect(await speech.done).toBe('browser');
     expect(fetcher).not.toHaveBeenCalled();
     expect(await speakAsLuna('👋', 'en', fetcher).done).toBe('none');
+  });
+});
+
+describe('sentences', () => {
+  it('cuts a reply into sentences, so the first can be spoken while the rest are made', () => {
+    expect(
+      sentences('Malapert Massif passes all four checks. The Sun stays up for 94% of the stay! Want me to fly there?'),
+    ).toEqual([
+      'Malapert Massif passes all four checks.',
+      'The Sun stays up for 94% of the stay!',
+      'Want me to fly there?',
+    ]);
+  });
+
+  it("doesn't cut inside a number or after an abbreviation", () => {
+    expect(
+      sentences('The nearest cold trap is 4.9 km away, at 85.17° S. Mt. Malapert blocks the Sun at dawn.'),
+    ).toEqual(['The nearest cold trap is 4.9 km away, at 85.17° S.', 'Mt. Malapert blocks the Sun at dawn.']);
+  });
+
+  it('joins a short piece to the next, reads lines as sentences, and keeps a reply without a full stop', () => {
+    expect(sentences('Yes. It passes all four checks.')).toEqual(['Yes. It passes all four checks.']);
+    expect(sentences('Found 3 sites 🌙\n↳ Malapert Massif passes\nIt’s on your screen.')).toEqual([
+      'Found 3 sites. Malapert Massif passes.',
+      'It’s on your screen.',
+    ]);
+    expect(sentences('Flying to Mars')).toEqual(['Flying to Mars']);
+    expect(sentences('Sure. OK.')).toEqual(['Sure. OK.']);
+    expect(sentences('  ')).toEqual([]);
+  });
+});
+
+describe('confirmWindow', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('sends the heard words after a short pause', async () => {
+    const w = confirmWindow();
+    let got: string | undefined;
+    void w.result.then((r) => {
+      got = r;
+    });
+    await vi.advanceTimersByTimeAsync(CONFIRM_MS - 1);
+    expect(got).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toBe('send');
+  });
+
+  it('sends at once on "Send now", and stops for a correction on "Edit"; the first choice wins', async () => {
+    const now = confirmWindow();
+    now.sendNow();
+    now.edit();
+    expect(await now.result).toBe('send');
+    const fix = confirmWindow();
+    fix.edit();
+    await vi.advanceTimersByTimeAsync(CONFIRM_MS * 2);
+    expect(await fix.result).toBe('edit');
+  });
+});
+
+describe('prepareLuna', () => {
+  it('asks for nothing before a tap has unlocked the audio, and still speaks through the browser', async () => {
+    const fetcher = vi.fn() as unknown as typeof fetch;
+    const line = prepareLuna('It passes.', 'en', fetcher);
+    expect(await line.play().done).toBe('browser');
+    expect(fetcher).not.toHaveBeenCalled();
+    line.cancel();
   });
 });
