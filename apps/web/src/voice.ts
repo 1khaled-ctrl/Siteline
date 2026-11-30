@@ -1,7 +1,7 @@
 /**
  * Voice for Luna: the browser's own speech recognition for the mic (Chrome and Edge send the audio to their vendor,
- * Safari may run it on the device), and Luna's own voice for replies: the reply's text goes to /api/speak (Cartesia,
- * or Aura "luna" on Workers AI), with the browser's speech synthesis as the fallback. No audio of the visitor goes to
+ * Safari may run it on the device), and Luna's own voice for replies: the reply's text goes to /api/speak (Aura
+ * "luna" on Workers AI, or Cartesia), with the browser's speech synthesis as the fallback. No audio of the visitor goes to
  * SiteLine.
  */
 
@@ -217,8 +217,8 @@ export interface PreparedLine {
 }
 
 /**
- * Starts making one line in Luna's own voice now, to be played later: /api/speak (Cartesia, or Aura "luna" on Workers
- * AI) through the unlocked audio output. Lines prepared together are made at the same time, so the second is ready
+ * Starts making one line in Luna's own voice now, to be played later: /api/speak (Aura "luna" on Workers AI, or
+ * Cartesia) through the unlocked audio output. Lines prepared together are made at the same time, so the second is ready
  * while the first plays. Any failure, or no unlocked output, falls back to the browser's own voice when played, so she
  * always answers out loud where the browser can speak.
  */
