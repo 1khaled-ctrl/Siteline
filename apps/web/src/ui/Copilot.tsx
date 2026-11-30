@@ -105,7 +105,7 @@ export function Copilot() {
   const topic = useRef<SpaceBodyName | null>(null);
   const next = useRef(1);
   const end = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const stopListening = useRef<(() => void) | null>(null);
   const voice = canListen();
   /** The live voice call (LiveKit), while one is on; its state; and whether the visitor's mic is muted in it. */
@@ -163,6 +163,14 @@ export function Copilot() {
       void live.current?.stop();
     }
   }, [open]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new text (or the panel opening) is what resizes the box.
+  useEffect(() => {
+    // The box grows with its text, a line at a time, up to its CSS max height; past that it scrolls.
+    const box = input.current;
+    if (!box) return;
+    box.style.height = 'auto';
+    box.style.height = `${box.scrollHeight}px`;
+  }, [text, open]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new message or step is what scrolls the log down.
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
@@ -1178,12 +1186,21 @@ export function Copilot() {
               <MicIcon />
             </button>
           )}
-          <div className="flex min-w-0 flex-1 items-center rounded-full border border-line bg-panel-sunk ps-4 pe-1 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30">
-            <input
+          <div className="flex min-w-0 flex-1 items-end rounded-[20px] border border-line bg-panel-sunk ps-4 pe-1 pb-1 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30">
+            {/* A textarea that grows with its text, so a long question wraps onto new lines instead of scrolling
+                sideways. Enter still sends; Shift+Enter starts a new line. */}
+            <textarea
               id="copilot-input"
               ref={input}
               value={text}
+              rows={1}
               autoComplete="off"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
               placeholder={
                 listening
                   ? t('copilot.agent.listening')
@@ -1196,7 +1213,7 @@ export function Copilot() {
                 confirm.current?.edit();
                 setText(e.currentTarget.value);
               }}
-              className="luna-input min-h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-quiet"
+              className="luna-input block max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2.5 text-sm leading-5 outline-none placeholder:text-quiet"
             />
             <button
               type="submit"
