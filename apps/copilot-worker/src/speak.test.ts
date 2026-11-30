@@ -38,11 +38,11 @@ describe('readSpeakText', () => {
 });
 
 describe('speakAllowed', () => {
-  it('lets a visitor have sixty lines in ten minutes, then refuses until the window moves on', () => {
-    for (let i = 0; i < 60; i++) expect(speakAllowed('ip-limit', 1_000 + i)).toBe(true);
+  it('lets a visitor have 150 lines in ten minutes, then refuses until the window moves on', () => {
+    for (let i = 0; i < 150; i++) expect(speakAllowed('ip-limit', 1_000 + i)).toBe(true);
     expect(speakAllowed('ip-limit', 2_000)).toBe(false);
     expect(speakAllowed('ip-other', 2_000)).toBe(true);
-    expect(speakAllowed('ip-limit', 1_000 + 10 * 60_000 + 60)).toBe(true);
+    expect(speakAllowed('ip-limit', 1_000 + 10 * 60_000 + 150)).toBe(true);
   });
 });
 

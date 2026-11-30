@@ -17,6 +17,7 @@ import { askAi, type ChatMessage, plainReply, type ToolCall, type ToolResult } f
 import { formatNumber, formatUtc } from '../format';
 import { findLander } from '../landers';
 import { siteOnScreen } from '../landingAgent';
+import { type Ear, openEar } from '../listenDeepgram';
 import type { LiveSession, LiveState } from '../liveVoice';
 import { physics, queryFor, URLS } from '../physics';
 import { sound } from '../sound';
@@ -24,7 +25,19 @@ import type { SpaceFacts } from '../spaceFacts';
 import { useStage } from '../stage';
 import { type MoonView, useApp } from '../store';
 import { CHECK_KEYS } from '../verdict';
-import { canListen, canSpeak, isGoodbye, listen, type Speech, speakAsLuna, stopSpeaking, unlockAudio } from '../voice';
+import {
+  audioOutput,
+  canListen,
+  canSpeak,
+  confirmWindow,
+  isGoodbye,
+  listen,
+  prepareLuna,
+  type Speech,
+  sentences,
+  stopSpeaking,
+  unlockAudio,
+} from '../voice';
 import { LunaMark } from './LunaMark';
 import { Spinner } from './ViewStatus';
 
@@ -114,6 +127,11 @@ export function Copilot() {
   const speech = useRef<Speech | null>(null);
   const speechChain = useRef<Promise<void>>(Promise.resolve());
   const speechTurn = useRef(0);
+  /** The mic through Deepgram for this talk, when the server offers it; null means the browser's own recognition. */
+  const ear = useRef<Ear | null>(null);
+  /** The short wait before heard words are sent, while it runs: "Send now" and "Edit" act on it. */
+  const confirm = useRef<ReturnType<typeof confirmWindow> | null>(null);
+  const [heardPending, setHeardPending] = useState(false);
   /** The visitor is speaking in the live call right now (LiveKit's voice activity, ahead of the transcript). */
   const [youSpeaking, setYouSpeaking] = useState(false);
   /** Each transcript segment's message, so a growing segment updates its message instead of adding one. */
@@ -135,6 +153,9 @@ export function Copilot() {
       stopListening.current?.();
       // Closing the panel ends a talk: no more listening, and Luna stops mid-sentence.
       talk.current = false;
+      confirm.current?.edit();
+      ear.current?.close();
+      ear.current = null;
       speechTurn.current++;
       speech.current?.stop();
       stopSpeaking();
@@ -209,18 +230,25 @@ export function Copilot() {
     stopSpeaking();
   };
 
-  /** One line in Luna's own voice; `queue` waits behind what she is saying, otherwise it cuts in. Settles once said. */
+  /**
+   * Words in Luna's own voice; `queue` waits behind what she is saying, otherwise it cuts in. Settles once said. The
+   * words go sentence by sentence, each sentence's audio made at once, so she starts on the first while the rest are
+   * still being made.
+   */
   const voiceOut = (text: string, queue = false): Promise<void> => {
     if (!queue) hush();
     const turn = speechTurn.current;
-    speechChain.current = speechChain.current.then(async () => {
-      if (turn !== speechTurn.current) return;
-      const line = speakAsLuna(text, i18n.language);
-      speech.current = line;
-      if (talk.current) setLiveState('speaking');
-      await line.done;
-      if (speech.current === line) speech.current = null;
-    });
+    for (const sentence of sentences(text)) {
+      const prepared = prepareLuna(sentence, i18n.language);
+      speechChain.current = speechChain.current.then(async () => {
+        if (turn !== speechTurn.current) return prepared.cancel();
+        const line = prepared.play();
+        speech.current = line;
+        if (talk.current) setLiveState('speaking');
+        await line.done;
+        if (speech.current === line) speech.current = null;
+      });
+    }
     return speechChain.current;
   };
 
@@ -579,8 +607,14 @@ export function Copilot() {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    // In a talk, a typed question is answered out loud too (the way to talk where the browser can't listen).
-    void send(text, talk.current);
+    // Enter while heard words wait to be sent sends them as they now read.
+    if (confirm.current) return confirm.current.sendNow();
+    // In a talk, a typed question (or heard words the visitor corrected) is answered out loud too, and the talk then
+    // listens again.
+    if (!talk.current) return void send(text);
+    void send(text, true).then(() => {
+      if (talk.current && !mutedRef.current) void talkLoop();
+    });
   };
 
   const toggleMic = () => {
@@ -659,7 +693,7 @@ export function Copilot() {
   };
 
   /** One utterance heard by the browser's speech recognition, as a promise. */
-  const hearOnce = () =>
+  const hearInBrowser = () =>
     new Promise<{ text: string } | { error: string }>((resolve) => {
       stopListening.current = listen(
         i18n.language,
@@ -672,9 +706,32 @@ export function Copilot() {
       );
     });
 
+  /**
+   * One utterance: through Deepgram, whose own end-of-turn detection waits out a breath pause, where this talk has it;
+   * otherwise, or once Deepgram fails, the browser's own recognition, as before.
+   */
+  const hearOnce = async (): Promise<{ text: string } | { error: string }> => {
+    const deepgram = ear.current;
+    if (deepgram) {
+      const hearing = deepgram.hear((partial) => setText(partial));
+      stopListening.current = hearing.stop;
+      const heard = await hearing.done;
+      stopListening.current = null;
+      setText('');
+      if (!('error' in heard)) return heard;
+      deepgram.close();
+      ear.current = null;
+      if (!voice) return { error: 'unsupported' };
+    }
+    return hearInBrowser();
+  };
+
   /** Ends a talk: no more listening, and Luna stops mid-sentence. */
   const endTalk = () => {
     talk.current = false;
+    confirm.current?.edit();
+    ear.current?.close();
+    ear.current = null;
     stopListening.current?.();
     hush();
     mutedRef.current = false;
@@ -693,8 +750,8 @@ export function Copilot() {
         await speechChain.current;
         if (!talk.current || mutedRef.current) return;
         setLiveState('listening');
-        // Without speech recognition (Firefox) the visitor types; her answers are still spoken.
-        if (!voice) return;
+        // With no way to listen (Firefox without Deepgram) the visitor types; her answers are still spoken.
+        if (!voice && !ear.current) return;
         const heard = await hearOnce();
         if (!talk.current || mutedRef.current) return;
         if ('error' in heard) {
@@ -713,14 +770,32 @@ export function Copilot() {
           continue;
         }
         quiet = 0;
-        if (isGoodbye(heard.text)) {
-          add({ from: 'you', text: heard.text });
+        // The heard words wait in the box for a moment, so a mishearing can be caught before Luna answers: "Send now"
+        // or Enter sends them at once, and "Edit" or typing stops the wait so they can be corrected.
+        setText(heard.text);
+        const wait = confirmWindow();
+        confirm.current = wait;
+        setHeardPending(true);
+        const choice = await wait.result;
+        confirm.current = null;
+        setHeardPending(false);
+        if (!talk.current) return;
+        if (choice === 'edit') {
+          setLiveState('listening');
+          input.current?.focus();
+          return;
+        }
+        // Sent as the box now reads, in case the visitor fixed a word while it waited.
+        const said = (input.current?.value ?? heard.text).trim() || heard.text;
+        setText('');
+        if (isGoodbye(said)) {
+          add({ from: 'you', text: said });
           add({ from: 'siteline', text: t('copilot.talk.bye') });
           await voiceOut(t('copilot.talk.bye'));
           return endTalk();
         }
         setLiveState('thinking');
-        await send(heard.text, true);
+        await send(said, true);
       }
     } finally {
       talkLooping.current = false;
@@ -736,11 +811,20 @@ export function Copilot() {
     mutedRef.current = false;
     setMuted(false);
     setSpeakReplies(true);
-    setVoiceError(voice ? undefined : t('copilot.talk.type'));
+    setVoiceError(undefined);
     const hello = t('copilot.talk.greeting');
     add({ from: 'siteline', text: hello });
     setLiveState('speaking');
-    await voiceOut(hello);
+    // The mic through Deepgram opens while she greets; without it, the browser's own recognition listens.
+    const greeting = voiceOut(hello);
+    ear.current ??= await openEar(audioOutput()).catch(() => null);
+    if (!talk.current) {
+      ear.current?.close();
+      ear.current = null;
+      return;
+    }
+    if (!voice && !ear.current) setVoiceError(t('copilot.talk.type'));
+    await greeting;
     void talkLoop();
   };
 
@@ -873,6 +957,8 @@ export function Copilot() {
   // The browser's own speech is only a fallback: its mic shows where live voice is not set up.
   const browserMic = voice && liveUnavailable && !liveState;
   const last = log.at(-1);
+  /** Whether the talk can listen at all: Deepgram, or the browser's own recognition. */
+  const canHear = voice || ear.current !== null;
 
   return (
     <section
@@ -921,7 +1007,7 @@ export function Copilot() {
               <span className="block text-sm font-semibold">{t(`copilot.live.state.${liveState}`)}</span>
               <span className="block text-xs text-quiet">
                 {talk.current
-                  ? t(muted ? 'copilot.talk.pausedHint' : voice ? 'copilot.talk.hint' : 'copilot.talk.typeHint')
+                  ? t(muted ? 'copilot.talk.pausedHint' : canHear ? 'copilot.talk.hint' : 'copilot.talk.typeHint')
                   : muted
                     ? t('copilot.live.mutedHint')
                     : t('copilot.live.onHint')}
@@ -929,7 +1015,7 @@ export function Copilot() {
             </span>
             <button
               type="button"
-              disabled={liveState === 'connecting' || (talk.current && !voice && liveState !== 'speaking')}
+              disabled={liveState === 'connecting' || (talk.current && !canHear && liveState !== 'speaking')}
               onClick={toggleMic}
               aria-pressed={muted}
               title={muted ? t('copilot.live.unmuteTip') : t('copilot.live.muteTip')}
@@ -1105,7 +1191,11 @@ export function Copilot() {
                     ? t('copilot.live.typePlaceholder')
                     : t('copilot.placeholder')
               }
-              onChange={(e) => setText(e.currentTarget.value)}
+              onChange={(e) => {
+                // Correcting heard words stops them being sent on their own.
+                confirm.current?.edit();
+                setText(e.currentTarget.value);
+              }}
               className="luna-input min-h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-quiet"
             />
             <button
@@ -1119,6 +1209,30 @@ export function Copilot() {
             </button>
           </div>
         </form>
+        {heardPending && (
+          <p className="flex items-center justify-between gap-2 text-[11.5px] text-quiet" data-testid="heard-confirm">
+            <span>{t('copilot.talk.confirm')}</span>
+            <span className="flex shrink-0 gap-3">
+              <button
+                type="button"
+                className="underline decoration-dotted underline-offset-2 hover:text-ink"
+                onClick={() => confirm.current?.sendNow()}
+              >
+                {t('copilot.talk.sendNow')}
+              </button>
+              <button
+                type="button"
+                className="underline decoration-dotted underline-offset-2 hover:text-ink"
+                onClick={() => {
+                  confirm.current?.edit();
+                  input.current?.focus();
+                }}
+              >
+                {t('copilot.talk.edit')}
+              </button>
+            </span>
+          </p>
+        )}
         {voiceError && <p className="text-[11.5px] text-warn">{voiceError}</p>}
         {speakReplies && !liveState && canSpeak() && (
           <p className="flex items-center justify-between gap-2 text-[11.5px] text-quiet">

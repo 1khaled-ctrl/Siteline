@@ -25,8 +25,8 @@ export const AURA = { model: '@cf/deepgram/aura-2-en', speaker: 'luna' };
 export const MAX_SPEAK_CHARS = 600;
 /** Bigger bodies are refused before they are read as JSON. */
 const MAX_BODY_BYTES = 4_000;
-/** A talk of ten questions, each with an answer and a few progress lines, fits; a script asking for more is refused. */
-const SPEAK_LIMIT = { requests: 60, windowMs: 10 * 60_000 };
+/** A talk of ten questions fits, each answer and progress line spoken sentence by sentence; a script asking for more is refused. */
+const SPEAK_LIMIT = { requests: 150, windowMs: 10 * 60_000 };
 
 /**
  * What a reply sounds like read aloud: no emoji, arrows or markup, and one pause per line. The same rules as

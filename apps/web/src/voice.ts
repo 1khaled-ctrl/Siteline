@@ -207,33 +207,60 @@ function browserSay(words: string, language: string, onStop: (stop: () => void) 
   });
 }
 
+/** The audio output unlocked on the visitor's tap, if any: the mic for Deepgram is read through it too. */
+export const audioOutput = (): AudioContext | null => audio;
+
+/** A line whose audio is already being made: `play` speaks it (waiting for the audio if need be), `cancel` drops it. */
+export interface PreparedLine {
+  play: () => Speech;
+  cancel: () => void;
+}
+
 /**
- * Says one line in Luna's own voice: /api/speak (Cartesia, or Aura "luna" on Workers AI) played through the unlocked
- * audio output. Any failure, or no unlocked output, falls back to the browser's own voice, so she always answers out
- * loud where the browser can speak.
+ * Starts making one line in Luna's own voice now, to be played later: /api/speak (Cartesia, or Aura "luna" on Workers
+ * AI) through the unlocked audio output. Lines prepared together are made at the same time, so the second is ready
+ * while the first plays. Any failure, or no unlocked output, falls back to the browser's own voice when played, so she
+ * always answers out loud where the browser can speak.
  */
-export function speakAsLuna(text: string, language: string, fetcher: typeof fetch = fetch): Speech {
+export function prepareLuna(text: string, language: string, fetcher: typeof fetch = fetch): PreparedLine {
   const words = speakable(text).slice(0, MAX_SPEAK_CHARS);
-  let stopped = false;
-  let stopNow = () => {};
-  const done = (async (): Promise<Awaited<Speech['done']>> => {
-    if (!words) return 'none';
-    const out = audio;
-    if (out && !noServerVoice) {
-      try {
-        const res = await fetcher('/api/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: words }),
-        });
+  const abort = new AbortController();
+  const out = audio;
+  const clip: Promise<{ buffer: AudioBuffer; voice: 'cartesia' | 'aura' } | null> =
+    !words || !out || noServerVoice
+      ? Promise.resolve(null)
+      : (async () => {
+          try {
+            const res = await fetcher('/api/speak', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: words }),
+              signal: abort.signal,
+            });
+            if (res.ok && (res.headers.get('Content-Type') ?? '').startsWith('audio/')) {
+              const voice = res.headers.get('X-Luna-Voice') === 'cartesia' ? 'cartesia' : 'aura';
+              return { buffer: await out.decodeAudioData(await res.arrayBuffer()), voice };
+            }
+            // No endpoint (a plain Vite server answers 404 with its own page) or no voice behind it: stop asking.
+            if (res.status === 404 || res.status === 503) noServerVoice = true;
+          } catch {
+            // Offline, cancelled, or audio that wouldn't decode: the browser speaks this line.
+          }
+          return null;
+        })();
+  return {
+    cancel: () => abort.abort(),
+    play: () => {
+      let stopped = false;
+      let stopNow = () => {};
+      const done = (async (): Promise<Awaited<Speech['done']>> => {
+        if (!words) return 'none';
+        const made = await clip;
         if (stopped) return 'none';
-        const voice = res.headers.get('X-Luna-Voice');
-        if (res.ok && (res.headers.get('Content-Type') ?? '').startsWith('audio/')) {
-          const clip = await out.decodeAudioData(await res.arrayBuffer());
-          if (stopped) return 'none';
+        if (made && out) {
           await new Promise<void>((resolve) => {
             const src = out.createBufferSource();
-            src.buffer = clip;
+            src.buffer = made.buffer;
             src.connect(out.destination);
             src.onended = () => resolve();
             stopNow = () => {
@@ -246,27 +273,90 @@ export function speakAsLuna(text: string, language: string, fetcher: typeof fetc
             };
             src.start();
           });
-          return voice === 'cartesia' ? 'cartesia' : 'aura';
+          return made.voice;
         }
-        // No endpoint (a plain Vite server answers 404 with its own page) or no voice behind it: stop asking.
-        if (res.status === 404 || res.status === 503) noServerVoice = true;
-      } catch {
-        // Offline, or audio that wouldn't decode: the browser speaks this line.
-      }
-    }
-    if (stopped) return 'none';
-    await browserSay(words, language, (s) => {
-      stopNow = s;
-    });
-    return 'browser';
-  })();
-  return {
-    done,
-    stop: () => {
-      stopped = true;
-      stopNow();
+        await browserSay(words, language, (s) => {
+          stopNow = s;
+        });
+        return 'browser';
+      })();
+      return {
+        done,
+        stop: () => {
+          stopped = true;
+          abort.abort();
+          stopNow();
+        },
+      };
     },
   };
+}
+
+/** Says one line in Luna's own voice, made and played at once. */
+export function speakAsLuna(text: string, language: string, fetcher: typeof fetch = fetch): Speech {
+  return prepareLuna(text, language, fetcher).play();
+}
+
+/** Words a sentence can end in without ending it: "Mt. Malapert", "e.g. a rover". */
+const NOT_AN_END = /\b(mt|st|dr|mr|mrs|ms|prof|vs|approx|e\.g|i\.e|al)\.$/i;
+/** Pieces shorter than this go with the next one: "Yes." alone would be its own request and its own pause. */
+const MIN_PIECE = 16;
+
+/**
+ * A reply cut into sentences, so the first can be spoken while the rest are still being made. A full stop inside a
+ * number ("1.6 km", "85.17° S") or after an abbreviation doesn't end a sentence; short pieces join the next one.
+ */
+export function sentences(text: string): string[] {
+  const words = speakable(text);
+  const pieces: string[] = [];
+  let start = 0;
+  for (const m of words.matchAll(/[.!?]+["')\]]?(?=\s)/g)) {
+    const end = (m.index ?? 0) + m[0].length;
+    const piece = words.slice(start, end).trim();
+    if (!piece || NOT_AN_END.test(piece)) continue;
+    pieces.push(piece);
+    start = end;
+  }
+  const last = words.slice(start).trim();
+  if (last) pieces.push(last);
+  const out: string[] = [];
+  let carry = '';
+  for (const p of pieces) {
+    const joined = carry ? `${carry} ${p}` : p;
+    if (joined.length < MIN_PIECE) carry = joined;
+    else {
+      out.push(joined);
+      carry = '';
+    }
+  }
+  if (carry) {
+    if (out.length) out[out.length - 1] = `${out[out.length - 1]} ${carry}`;
+    else out.push(carry);
+  }
+  return out;
+}
+
+/** How long the heard words wait in the box before they are sent, so a mishearing can be caught. */
+export const CONFIRM_MS = 1_500;
+
+/**
+ * The short wait before heard words are sent: `result` settles on "send" after `ms` or on `sendNow`, or on "edit"
+ * when the visitor starts correcting them. Whichever comes first wins.
+ */
+export function confirmWindow(ms = CONFIRM_MS) {
+  let settle: (r: 'send' | 'edit') => void = () => {};
+  const result = new Promise<'send' | 'edit'>((r) => {
+    settle = r;
+  });
+  let done = false;
+  const end = (r: 'send' | 'edit') => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    settle(r);
+  };
+  const timer = setTimeout(() => end('send'), ms);
+  return { result, sendNow: () => end('send'), edit: () => end('edit') };
 }
 
 /** Whether a spoken message ends the conversation: a goodbye, or asking to end or hang up. */
