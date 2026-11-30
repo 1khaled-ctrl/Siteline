@@ -47,9 +47,26 @@ describe('speakAllowed', () => {
 });
 
 describe('speak', () => {
-  it('speaks with Cartesia in Luna’s voice when the key is set, and says which voice it used', async () => {
+  it('speaks first with Aura’s "luna" voice on Workers AI, and leaves Cartesia’s small allowance alone', async () => {
+    const stream = new Response(new Uint8Array([1, 2, 3])).body;
+    const ai = { run: vi.fn(async () => stream) };
     const fetcher = vi.fn(async () => mp3()) as unknown as typeof fetch;
-    const ai = { run: vi.fn() };
+    const res = await speak(
+      post({ text: 'Hello' }, undefined, 'ip-a'),
+      { CARTESIA_API_KEY: 'sk_car_test', AI: ai },
+      0,
+      fetcher,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('audio/mpeg');
+    expect(res.headers.get('X-Luna-Voice')).toBe('aura');
+    expect(ai.run).toHaveBeenCalledWith(AURA.model, { text: 'Hello', speaker: 'luna', encoding: 'mp3' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('falls back to Cartesia in Luna’s voice when Aura can’t speak, or there is no Workers AI binding', async () => {
+    const fetcher = vi.fn(async () => mp3()) as unknown as typeof fetch;
+    const ai = { run: vi.fn(async () => Promise.reject(new Error('4006: daily free allocation used'))) };
     const res = await speak(
       post({ text: 'Hi, I’m Luna!' }, undefined, 'ip-c'),
       { CARTESIA_API_KEY: 'sk_car_test', AI: ai },
@@ -57,9 +74,10 @@ describe('speak', () => {
       fetcher,
     );
     expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Type')).toBe('audio/mpeg');
     expect(res.headers.get('X-Luna-Voice')).toBe('cartesia');
-    expect(ai.run).not.toHaveBeenCalled();
+    expect(ai.run).toHaveBeenCalledTimes(1);
+    const noAi = await speak(post({ text: 'Hi' }, undefined, 'ip-c2'), { CARTESIA_API_KEY: 'sk_car_test' }, 0, fetcher);
+    expect(noAi.headers.get('X-Luna-Voice')).toBe('cartesia');
     const [url, init] = (fetcher as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe(CARTESIA.url);
     const headers = init.headers as Record<string, string>;
@@ -73,23 +91,20 @@ describe('speak', () => {
     });
   });
 
-  it('falls back to Aura’s "luna" voice on Workers AI when Cartesia refuses or there is no key', async () => {
-    const stream = new Response(new Uint8Array([1, 2, 3])).body;
-    const ai = { run: vi.fn(async () => stream) };
-    const refused = vi.fn(async () => new Response('{"error":"quota"}', { status: 402 })) as unknown as typeof fetch;
-    const res = await speak(post({ text: 'Hello' }, undefined, 'ip-a'), { CARTESIA_API_KEY: 'k', AI: ai }, 0, refused);
-    expect(res.headers.get('X-Luna-Voice')).toBe('aura');
-    expect(ai.run).toHaveBeenCalledWith(AURA.model, { text: 'Hello', speaker: 'luna', encoding: 'mp3' });
-    const noKey = await speak(post({ text: 'Hello' }, undefined, 'ip-a2'), { AI: ai }, 0, refused);
-    expect(noKey.headers.get('X-Luna-Voice')).toBe('aura');
-    expect(refused).toHaveBeenCalledTimes(1);
-  });
-
   it('says no_voice when neither voice answers, so the browser speaks instead', async () => {
     const ai = { run: vi.fn(async () => Promise.reject(new Error('4006: daily free allocation used'))) };
     const res = await speak(post({ text: 'Hello' }, undefined, 'ip-n'), { AI: ai }, 0);
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'no_voice' });
+    const refused = vi.fn(async () => new Response('{"error":"quota"}', { status: 402 })) as unknown as typeof fetch;
+    const both = await speak(
+      post({ text: 'Hello' }, undefined, 'ip-n2'),
+      { CARTESIA_API_KEY: 'k', AI: ai },
+      0,
+      refused,
+    );
+    expect(both.status).toBe(503);
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it('refuses other sites, other methods, bad bodies and empty text', async () => {

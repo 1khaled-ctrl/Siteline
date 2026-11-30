@@ -1,10 +1,11 @@
 /**
  * Luna's voice (POST /api/speak): a reply's text in, MP3 audio out, so "Talk live" speaks in her own voice without a
- * paid voice platform. First choice is Cartesia, with the voice the LiveKit agent used (apps/voice-agent/src/voice.ts)
- * and an API key set as a secret on the Pages project (`CARTESIA_API_KEY`). Without the key, or when Cartesia refuses
- * (its free plan has a monthly character allowance), Deepgram's Aura 2 voice "luna" on Workers AI speaks instead,
- * through the same `AI` binding as the chat, inside its free daily allocation. When neither answers, the browser reads
- * the reply with its own voice.
+ * paid voice platform. First choice is Deepgram's Aura 2 voice "luna" on Workers AI, through the same `AI` binding and
+ * Cloudflare account as the chat, inside its free daily allocation, with no separate quota to watch. When Aura can't
+ * speak (the day's allocation used up, or the model failing), Cartesia speaks instead, with the voice the LiveKit agent
+ * used (apps/voice-agent/src/voice.ts) and an API key set as a secret on the Pages project (`CARTESIA_API_KEY`); its
+ * free plan's monthly allowance is small, so it is kept for that. When neither answers, the browser reads the reply
+ * with its own voice.
  *
  * Neither the key nor the visitor's text is ever logged.
  */
@@ -106,6 +107,14 @@ export async function speak(
   if (text === null) return json({ error: 'bad_request' }, 400);
   if (!text) return json({ error: 'empty' }, 400);
 
+  if (env.AI) {
+    try {
+      const body = audioBody(await env.AI.run(AURA.model, { text, speaker: AURA.speaker, encoding: 'mp3' }));
+      if (body) return audio(body, 'aura');
+    } catch {
+      // Over the daily allocation, or the model failed: Cartesia below speaks instead.
+    }
+  }
   if (env.CARTESIA_API_KEY) {
     try {
       const res = await fetcher(CARTESIA.url, {
@@ -125,15 +134,7 @@ export async function speak(
       });
       if (res.ok && res.body) return audio(res.body, 'cartesia');
     } catch {
-      // Cartesia unreachable: the free voice below speaks instead.
-    }
-  }
-  if (env.AI) {
-    try {
-      const body = audioBody(await env.AI.run(AURA.model, { text, speaker: AURA.speaker, encoding: 'mp3' }));
-      if (body) return audio(body, 'aura');
-    } catch {
-      // Over the daily allocation, or the model failed: the browser speaks instead.
+      // Cartesia unreachable too: the browser speaks instead.
     }
   }
   return json({ error: 'no_voice' }, 503);
