@@ -971,7 +971,7 @@ export function Copilot() {
   return (
     <section
       aria-label={t('copilot.title')}
-      data-avoid
+      data-avoid="cover"
       className="fixed inset-x-0 bottom-0 z-[60] flex h-[88dvh] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-panel shadow-[0_-12px_40px_rgba(0,0,0,0.55)] lg:absolute lg:inset-x-auto lg:inset-s-3 lg:bottom-24 lg:z-30 lg:h-[min(640px,calc(100%-112px))] lg:w-110 lg:rounded-2xl lg:border-b lg:shadow-2xl"
       data-testid="copilot"
     >

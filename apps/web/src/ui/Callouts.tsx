@@ -2,7 +2,16 @@ import type { FrameSource, ScreenPoint } from '@siteline/engine';
 import { type ReactNode, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoot } from '../boot';
-import { type Disc, depthLook, edgePoint, type Placement, placeCallouts, type Rect, type Side } from '../callouts';
+import {
+  type Disc,
+  depthLook,
+  edgePoint,
+  overlap,
+  type Placement,
+  placeCallouts,
+  type Rect,
+  type Side,
+} from '../callouts';
 import { perf } from '../perf';
 import { useStage, useWide } from '../stage';
 
@@ -98,6 +107,8 @@ function Layer({ source, items }: { source: FrameSource; items: readonly Callout
     let frame = 0;
     let last = performance.now();
     let avoid: Rect[] = [];
+    // Panels a card must not sit under at all (Luna's open chat): one still overlapping after placement fades out.
+    let cover: Rect[] = [];
     let avoidAt = 0;
     let seed = 0;
 
@@ -115,6 +126,10 @@ function Layer({ source, items }: { source: FrameSource; items: readonly Callout
             (r) => r.width > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom,
           )
           .map((r) => ({ x: r.left - box.left - 6, y: r.top - box.top - 6, w: r.width + 12, h: r.height + 12 }));
+        cover = [...document.querySelectorAll<HTMLElement>('[data-avoid="cover"]')]
+          .map((el) => el.getBoundingClientRect())
+          .filter((r) => r.width > 0)
+          .map((r) => ({ x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height }));
       }
       const still = frozen.current || reduced();
       const calmDrift = still || perf.low;
@@ -154,7 +169,8 @@ function Layer({ source, items }: { source: FrameSource; items: readonly Callout
         const dot = dots.current.get(item.id);
         if (!card || !line || !dot) continue;
         const point = points[i];
-        const spot = placed.get(item.id);
+        const at = placed.get(item.id);
+        const spot = at && !cover.some((c) => overlap(at, c) > 0) ? at : undefined;
         let l = live.current.get(item.id);
         if (!l) {
           seed += 1;
