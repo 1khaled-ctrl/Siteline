@@ -25,6 +25,7 @@ import type {
 } from '../../physics.worker';
 import { sound } from '../../sound';
 import { FIRST_UTC_MS, LAST_UTC_MS, useApp } from '../../store';
+import { useStage } from '../../stage';
 import { pressedGold } from '../Controls';
 import { SoundToggle } from '../SoundToggle';
 import { Spinner } from '../ViewStatus';
@@ -420,9 +421,11 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
     return () => observer.disconnect();
   }, [exploring]);
   useEffect(() => viewRef.current?.setTouchdownMarker(markerOn), [markerOn]);
-  useEffect(() => viewRef.current?.setInspectionLight(inspectOn), [inspectOn]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a rebuilt scene is a new view, which has to be told again.
+  useEffect(() => viewRef.current?.setInspectionLight(inspectOn), [inspectOn, scene]);
   useEffect(() => viewRef.current?.setBodyShown(bodyOn), [bodyOn]);
-  useEffect(() => viewRef.current?.setThirdPerson(thirdPerson), [thirdPerson]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as for the light.
+  useEffect(() => viewRef.current?.setThirdPerson(thirdPerson), [thirdPerson, scene]);
   const closeHowTo = () => {
     setHowToOpen(false);
     try {
@@ -455,6 +458,39 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
 
   const shiftClock = (hours: number) =>
     setOffsetMs((ms) => Math.min(OFFSET_MAX_H, Math.max(OFFSET_MIN_H, Math.round(ms / HOUR_MS) + hours)) * HOUR_MS);
+
+  // What Luna, or a button in her chat, asks of this view. A command from before it opened is not for it.
+  const command = useApp((s) => s.surfaceCommand);
+  const lastCommand = useRef(command?.id);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once for each command, not when the view re-renders.
+  useEffect(() => {
+    if (!command || command.id === lastCommand.current) return;
+    lastCommand.current = command.id;
+    switch (command.action) {
+      case 'light_on':
+      case 'light_off':
+        return setInspectOn(command.action === 'light_on');
+      case 'third_person':
+      case 'first_person':
+        return setThirdPerson(command.action === 'third_person');
+      case 'labels_on':
+      case 'labels_off':
+        return setLabelsOn(command.action === 'labels_on');
+      case 'replay_descent':
+        return viewRef.current?.startDescent();
+      case 'skip_descent':
+        return viewRef.current?.skipDescent();
+      case 'reset_position':
+        return viewRef.current?.resetPosition();
+      case 'move_time':
+        return shiftClock(Math.round(command.hours));
+    }
+  }, [command]);
+  const toSolar = () => {
+    close();
+    useApp.getState().set({ view: 'solar' });
+  };
+  const lunaOpen = useStage((s) => s.copilotOpen);
 
   const place = `${formatNumber(Math.abs(target.latDeg), 4)}° ${target.latDeg < 0 ? t('landers.south') : t('landers.north')}, ${formatNumber(Math.abs(target.lonDeg), 4)}° ${target.lonDeg < 0 ? t('landers.west') : t('landers.east')}`;
   const reach = formatNumber(Math.abs(gridReachLatDeg(TERRAIN_EXTENT.coarse.halfM)), 0);
@@ -560,7 +596,7 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
     <div
       ref={dialogRef}
       role="dialog"
-      aria-modal="true"
+      aria-modal={!lunaOpen}
       aria-labelledby="surface-title"
       tabIndex={-1}
       className="fixed inset-0 z-50 overflow-clip bg-black text-ink outline-none"
@@ -654,9 +690,21 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
           touchdownShown={markerOn}
           className={`col-span-2 row-start-2 w-full max-w-[28rem] justify-self-center lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-[clamp(18rem,34vw,28rem)] ${exploring ? '' : 'hidden'}`}
         />
-        <div className="pointer-events-auto col-start-2 row-start-1 flex items-center gap-1.5 justify-self-end lg:col-start-3">
+        <div className="pointer-events-auto col-start-2 row-start-1 flex flex-wrap items-center justify-end gap-1.5 justify-self-end lg:col-start-3">
           <button type="button" className={`${button} border-sun/60`} onClick={close} data-testid="surface-return">
             <span aria-hidden="true">←</span> {t('land.return')}
+          </button>
+          <button type="button" className={button} onClick={toSolar} data-testid="surface-solar">
+            {t('crumbs.solar')}
+          </button>
+          <button
+            type="button"
+            className={chip}
+            aria-pressed={lunaOpen}
+            onClick={() => useStage.getState().setCopilotOpen(!lunaOpen)}
+            data-testid="surface-luna"
+          >
+            {t('copilot.open')}
           </button>
           <SoundToggle />
         </div>
@@ -878,6 +926,15 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
                   <button
                     type="button"
                     className={chip}
+                    aria-pressed={inspectOn}
+                    onClick={() => setInspectOn((v) => !v)}
+                    data-testid="surface-inspect"
+                  >
+                    {t('land.inspect')}
+                  </button>
+                  <button
+                    type="button"
+                    className={chip}
                     onClick={() => setHowToOpen(true)}
                     data-testid="surface-how-to-open"
                   >
@@ -929,15 +986,6 @@ export default function SurfaceExplorer({ target }: { target: LandingTarget }) {
                         data-testid="surface-body"
                       >
                         {t('land.body')}
-                      </button>
-                      <button
-                        type="button"
-                        className={chip}
-                        aria-pressed={inspectOn}
-                        onClick={() => setInspectOn((v) => !v)}
-                        data-testid="surface-inspect"
-                      >
-                        {t('land.inspect')}
                       </button>
                       <button
                         ref={aboutButtonRef}

@@ -42,12 +42,16 @@ const MAX_ROUNDS = 6;
 /** The relay takes 48 messages and an agent turn can add a dozen; a longer chat starts over rather than trimming. */
 const MAX_HISTORY = 20;
 
+/** A reply takes a few seconds; past this it isn't coming, and the matcher answers instead of Luna hanging. */
+const RELAY_TIMEOUT_MS = 30_000;
+
 /** The relay at /api/copilot. */
 export const fetchRelay: Relay = async (messages, spoken = false) => {
   const res = await fetch('/api/copilot', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(spoken ? { messages, spoken } : { messages }),
+    signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
   });
   // A Vite server with no relay answers 404 with its own page.
   if (!(res.headers.get('Content-Type') ?? '').includes('application/json')) return { error: `http_${res.status}` };

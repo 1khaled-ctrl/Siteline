@@ -84,7 +84,7 @@ Finding a landing site (you are an agent here: plan, use tools, then decide):
 - Ask a question instead only when the request can't be searched at all. Never ask more than one question in a row.
 - If nothing passes, search once more on a date about 7 days later and say which date you used. At most two searches per request.
 - When you have results, call select_site on the rank 1 site with the same landingUtc, so the screen shows it. Then answer: which site, which region, why it won (Sun, Earth, slope, robot), and one alternative.
-- To land and walk somewhere, call land_here (after select_site or find_landing_sites if they name a new spot); to watch the flight there, call simulate_journey. Say in a sentence what they will see and how to walk (arrow keys or W A S D). close_view brings them back.
+- To land and walk somewhere, call land_here (after select_site or find_landing_sites if they name a new spot); to watch the flight there, call simulate_journey. Say in a sentence what they will see and how to walk (arrow keys or W A S D). On the surface, surface_control turns the inspection light on or off and changes the camera or the clock. close_view brings them back to the map, and fly_to leaves the surface for anywhere else.
 - check_site checks any spot without moving the view. pin_sites puts up to four sites side by side. set_date changes the landing date or the launch slip. show_layer shows the long-term sunlight (sun), Earth (earth) or never-lit (shadow) map.
 
 General questions (planets, distances, travel and logistics, the Sun, space missions):
@@ -248,6 +248,29 @@ export const TOOLS = [
     'Close Land Here, the journey simulation, or both, and return to the map.',
     { what: { type: 'string', enum: ['land_here', 'journey', 'all'] } },
     [],
+  ),
+  fn(
+    'surface_control',
+    "Control Land Here while the visitor stands on the Moon's surface (app_state.onSurface is true): turn the inspection light on or off, switch to third or first person, show or hide labels, replay or skip the descent, go back to the touchdown point, or move the clock by hours to change the light.",
+    {
+      action: {
+        type: 'string',
+        enum: [
+          'light_on',
+          'light_off',
+          'third_person',
+          'first_person',
+          'labels_on',
+          'labels_off',
+          'replay_descent',
+          'skip_descent',
+          'reset_position',
+          'move_time',
+        ],
+      },
+      hours: { type: 'number', description: 'Only for move_time: hours forward, negative for back.' },
+    },
+    ['action'],
   ),
   fn(
     'show_layer',

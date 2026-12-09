@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MISSION_NAMES, runAgentTool, type SitesCard } from '../agentTools';
+import { hasLeft, spend } from '../allowance';
 import { type Confidence, confidenceOf, type Reading, SLOPE_NEEDS_M } from '../confidence';
 import {
   type Aspect,
@@ -16,9 +17,12 @@ import {
 import { askAi, type ChatMessage, plainReply, type ToolCall, type ToolResult } from '../copilotAi';
 import { formatNumber, formatUtc } from '../format';
 import { findLander } from '../landers';
+import { coverageAt } from '../land';
 import { siteOnScreen } from '../landingAgent';
+import { chipsFor, surfaceIntent } from '../lunaChips';
 import { type Ear, openEar } from '../listenDeepgram';
 import type { LiveSession, LiveState } from '../liveVoice';
+import { type ThinkingAloud, thinkAloud } from '../thinkingAloud';
 import { physics, queryFor, URLS } from '../physics';
 import { sound } from '../sound';
 import type { SpaceFacts } from '../spaceFacts';
@@ -72,7 +76,6 @@ interface Message {
 type Mode = 'ai' | 'basic' | 'unknown';
 
 const VIEW_OF: Record<Target, MoonView> = { solar: 'solar', earth: 'earth', mars: 'mars', moon: 'globe', pole: 'pole' };
-const EXAMPLES = ['example8', 'example1', 'example2', 'example7', 'example3', 'example4'];
 const READINGS: Reading[] = ['zone', 'sun', 'earth', 'height', 'longTerm', 'slope'];
 const CONFIDENCE_LEVELS: Confidence[] = ['high', 'firstPass', 'flatHorizon', 'notMeasured'];
 
@@ -127,6 +130,32 @@ export function Copilot() {
   const speech = useRef<Speech | null>(null);
   const speechChain = useRef<Promise<void>>(Promise.resolve());
   const speechTurn = useRef(0);
+  /** Luna's small talk while she works on an answer, and the line of it on screen. */
+  const thinking = useRef<ThinkingAloud | null>(null);
+  const [thought, setThought] = useState<string>();
+  const toldLimit = useRef(false);
+  // What is on screen picks Luna's buttons and suggested questions.
+  const view = useApp((s) => s.view);
+  const landed = useApp((s) => s.landing !== null);
+  const missionId = useApp((s) => s.missionId);
+  const latDeg = useApp((s) => s.latDeg);
+  const lonDeg = useApp((s) => s.lonDeg);
+  const planet = useStage((s) => s.solarPicked);
+  const mission = missionId ? findLander(missionId) : undefined;
+  const chips = chipsFor({
+    view,
+    landed,
+    mission: mission && { name: mission.name, body: mission.body },
+    planet: planet ? t(`bodies.${planet}`) : undefined,
+    canLand: coverageAt(latDeg, lonDeg) !== 'none',
+  });
+  /** One of Luna's buttons: her tool, straight away, with no AI. */
+  const act = (call: { name: string; arguments: Record<string, unknown> }) => {
+    setVoiceError(undefined);
+    runAgentTool({ id: 'chip', ...call }, { t, progress: () => {} }).catch((e) =>
+      setVoiceError(t('copilot.chips.failed', { message: e instanceof Error ? e.message : String(e) })),
+    );
+  };
   /** The mic through Deepgram for this talk, when the server offers it; null means the browser's own recognition. */
   const ear = useRef<Ear | null>(null);
   /** The short wait before heard words are sent, while it runs: "Send now" and "Edit" act on it. */
@@ -255,17 +284,40 @@ export function Copilot() {
         if (talk.current) setLiveState('speaking');
         await line.done;
         if (speech.current === line) speech.current = null;
+        // A line said while she works isn't the answer: she is still thinking.
+        if (thinking.current && talk.current && turn === speechTurn.current) setLiveState('thinking');
       });
     }
     return speechChain.current;
   };
 
   /** A progress line read aloud after a spoken question, queued behind what is already being said. */
-  const narrate = (sentence: string) => void voiceOut(sentence, true);
+  const narrate = (sentence: string) => {
+    thinking.current?.said();
+    void voiceOut(sentence, true);
+  };
+
+  /** Starts Luna's small talk while she works: always on screen, and aloud too after a spoken question. */
+  const startThinking = (spoken: boolean) => {
+    const turn = speechTurn.current;
+    const lines = (key: string) => t(`copilot.agent.${key}`, { returnObjects: true }) as string[];
+    thinking.current?.stop();
+    thinking.current = thinkAloud({ first: lines('thinkFirst'), still: lines('thinkStill') }, (line) => {
+      setThought(line);
+      // Quiet if the visitor cut her off, or while she is already saying something.
+      if (spoken && turn === speechTurn.current && !speech.current) void voiceOut(line, true);
+    });
+  };
+  const stopThinking = () => {
+    thinking.current?.stop();
+    thinking.current = null;
+    setThought(undefined);
+  };
 
   const say = (m: Omit<Message, 'id'>, spoken: boolean) => {
     add(m);
     if (m.from === 'siteline') {
+      stopThinking();
       sound.chime();
       if (spoken && m.text) void voiceOut(m.text);
     }
@@ -403,6 +455,7 @@ export function Copilot() {
       robot: s.robot,
       pins: s.pins,
       openMission: s.missionId,
+      onSurface: s.landing !== null,
       talkingAbout: topic.current,
     };
   };
@@ -443,6 +496,7 @@ export function Copilot() {
 
   /** Ends a working message with its reply. */
   const finish = (id: number, patch: Partial<Message>, spoken: boolean) => {
+    stopThinking();
     update(id, () => ({ ...patch, working: false }));
     sound.chime();
     // After the progress lines, not over them.
@@ -450,6 +504,12 @@ export function Copilot() {
   };
 
   const run = async (message: string, spoken: boolean) => {
+    // The surface view's own controls need no model.
+    const control = surfaceIntent(message);
+    if (control && useApp.getState().landing) {
+      act({ name: 'surface_control', arguments: { action: control } });
+      return say({ from: 'siteline', text: t(`copilot.surface.${control}`) }, spoken);
+    }
     // A plain command ("Fly to Mars", "Show me Apollo 11") needs no model: the matcher does it at once, and the free
     // daily allowance is kept for questions.
     const intent = parseIntent(message, MISSION_NAMES);
@@ -459,8 +519,16 @@ export function Copilot() {
     // introduction is the fallback.
     if (intent.tool === 'chat' && intent.input.kind !== 'unknown' && intent.input.kind !== 'intro')
       return runBasic(message, spoken);
+    // Past the visitor's share of the free AI for today, the matcher answers; she says so once.
+    if (!hasLeft('questions')) {
+      setMode('basic');
+      if (!toldLimit.current) add({ from: 'siteline', text: t('copilot.allowance.questions') });
+      toldLimit.current = true;
+      return runBasic(message, spoken);
+    }
     const working = add({ from: 'siteline', text: '', steps: [], working: true });
     const cards: SitesCard[] = [];
+    spend('questions', 1);
     const out = await askAi(
       message,
       appState(),
@@ -523,6 +591,8 @@ export function Copilot() {
       return finish(working, { text, sources }, spoken);
     }
     if (intent.tool === 'fly_to') {
+      useApp.getState().setLanding(null);
+      useApp.getState().setJourney(null);
       useApp.getState().set({ view: VIEW_OF[intent.input.target] });
       return say(
         { from: 'siteline', call, text: t('copilot.flying', { place: t(`copilot.places.${intent.input.target}`) }) },
@@ -531,6 +601,8 @@ export function Copilot() {
     }
     if (intent.tool === 'show_mission') {
       const m = findLander(intent.input.id);
+      useApp.getState().setLanding(null);
+      useApp.getState().setJourney(null);
       useApp.getState().selectMission(intent.input.id);
       return say({ from: 'siteline', call, text: t('copilot.mission', { name: m?.name ?? intent.input.id }) }, spoken);
     }
@@ -606,9 +678,11 @@ export function Copilot() {
     hush();
     add({ from: 'you', text: m });
     setBusy(true);
+    startThinking(spoken);
     try {
       await run(m, spoken);
     } finally {
+      stopThinking();
       setBusy(false);
     }
   };
@@ -972,7 +1046,7 @@ export function Copilot() {
     <section
       aria-label={t('copilot.title')}
       data-avoid="cover"
-      className="fixed inset-x-0 bottom-0 z-[60] flex h-[88dvh] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-panel shadow-[0_-12px_40px_rgba(0,0,0,0.55)] lg:absolute lg:inset-x-auto lg:inset-s-3 lg:bottom-24 lg:z-30 lg:h-[min(640px,calc(100%-112px))] lg:w-110 lg:rounded-2xl lg:border-b lg:shadow-2xl"
+      className={`pointer-events-auto fixed inset-x-0 bottom-0 z-[60] flex ${landed ? 'h-[45dvh]' : 'h-[88dvh]'} flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-panel shadow-[0_-12px_40px_rgba(0,0,0,0.55)] lg:absolute lg:inset-x-auto lg:inset-s-3 lg:bottom-24 lg:z-30 lg:h-[min(640px,calc(100%-112px))] lg:w-110 lg:rounded-2xl lg:border-b lg:shadow-2xl`}
       data-testid="copilot"
     >
       <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-line lg:hidden" />
@@ -1084,20 +1158,6 @@ export function Copilot() {
                   <p className="mt-1 text-quiet">{t('copilot.intro')}</p>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-1.5 ps-10">
-                {EXAMPLES.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => void send(t(`copilot.${k}`))}
-                    className={`min-h-8 rounded-full border px-3 text-[12.5px] text-ink transition hover:border-sun hover:bg-sun/10 ${
-                      k === 'example8' ? 'border-sun/60 bg-sun/10' : 'border-line bg-panel-raised'
-                    }`}
-                  >
-                    {t(`copilot.${k}`)}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
           {log.map((m) =>
@@ -1119,7 +1179,7 @@ export function Copilot() {
                   )}
                   {m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
                   {m.working && !m.steps?.some((s) => s.status === 'running') && (
-                    <Typing label={t('copilot.agent.thinking')} />
+                    <Typing label={thought ?? t('copilot.agent.thinking')} />
                   )}
                   {m.text && <p className="whitespace-pre-line leading-relaxed">{m.text}</p>}
                   {m.card && <Sites card={m.card} onFly={(s) => m.card && flyTo(m.card, s)} />}
@@ -1157,7 +1217,7 @@ export function Copilot() {
           {busy && !running && (
             <div className="flex gap-2.5 self-start">
               <Avatar />
-              <Typing label={t('copilot.thinking')} />
+              <Typing label={thought ?? t('copilot.thinking')} />
             </div>
           )}
           <div ref={end} />
@@ -1165,6 +1225,36 @@ export function Copilot() {
       </div>
 
       <div className="flex flex-col gap-1.5 border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {/* What can be done and asked here, for the view on screen: rows that scroll sideways on a phone. */}
+        <fieldset aria-label={t('copilot.chips.actions')} className="m-0 flex min-w-0 gap-1.5 overflow-x-auto p-0 [scrollbar-width:none] lg:flex-wrap">
+          {chips.actions.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => act(c.call)}
+              className="min-h-9 shrink-0 rounded-full border border-sun/60 bg-sun/10 px-3 text-[12.5px] whitespace-nowrap text-ink transition hover:border-sun hover:bg-sun/25"
+            >
+              {t(`copilot.chips.act.${c.id}`)}
+            </button>
+          ))}
+        </fieldset>
+        <fieldset aria-label={t('copilot.chips.asks')} className="m-0 flex min-w-0 gap-1.5 overflow-x-auto p-0 [scrollbar-width:none] lg:flex-wrap">
+          {chips.asks.map((c) => {
+            const ask = t(`copilot.chips.ask.${c.id}`, c.values);
+            return (
+              <button
+                key={c.id}
+                type="button"
+                disabled={busy}
+                // In a talk the answer is said out loud too.
+                onClick={() => void send(ask, talk.current)}
+                className="min-h-9 shrink-0 rounded-full border border-line bg-panel-raised px-3 text-[12.5px] whitespace-nowrap text-ink transition hover:border-line-hover disabled:opacity-50"
+              >
+                {ask}
+              </button>
+            );
+          })}
+        </fieldset>
         <form onSubmit={submit} className="flex items-center gap-2">
           <label htmlFor="copilot-input" className="sr-only">
             {t('copilot.inputLabel')}

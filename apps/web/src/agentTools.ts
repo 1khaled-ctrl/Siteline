@@ -19,7 +19,17 @@ import type { PassingSite, StayResponse } from './physics.worker';
 import { REGIONS } from './regions';
 import { fitAt, isRobotId, LANDING_RADII_M, type LandingRadius, nearestLander, ROBOTS, type RobotId } from './robots';
 import { isSpaceBody, spaceFacts } from './spaceFacts';
-import { FIRST_UTC_MS, LAST_UTC_MS, LAYERS, type Layer, MAX_PINS, type MoonView, useApp } from './store';
+import {
+  FIRST_UTC_MS,
+  LAST_UTC_MS,
+  LAYERS,
+  type Layer,
+  MAX_PINS,
+  type MoonView,
+  SURFACE_ACTIONS,
+  type SurfaceAction,
+  useApp,
+} from './store';
 
 /** Stops a tool about "this site" when the visitor is not looking at the Moon, so it can't judge a spot nobody chose. */
 function needSite(view: MoonView): void {
@@ -178,11 +188,19 @@ export const callText = (call: ToolCall) =>
     .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
     .join(', ')})`;
 
+/** The tools that show something on the map, so anything open over it has to close. */
+const LEAVES = new Set(['fly_to', 'show_mission', 'select_site', 'pin_sites', 'show_layer', 'find_landing_sites']);
+
 /** Runs one tool. A tool that cannot do what it was asked throws, and the model reads why. */
 export async function runAgentTool(call: ToolCall, { t, progress, announce }: ToolContext): Promise<AgentToolResult> {
   const a = call.arguments;
   const shown = callText(call);
   const app = useApp.getState();
+  // Land Here and the journey cover the screen: going somewhere else on the map leaves them first.
+  if (LEAVES.has(call.name)) {
+    app.setLanding(null);
+    app.setJourney(null);
+  }
 
   switch (call.name) {
     case 'fly_to': {
@@ -506,6 +524,18 @@ export async function runAgentTool(call: ToolCall, { t, progress, announce }: To
       if (what !== 'journey') app.setLanding(null);
       if (what !== 'land_here') app.setJourney(null);
       return { call: shown, data: { closed: what } };
+    }
+
+    case 'surface_control': {
+      const action = a.action as SurfaceAction;
+      if (!SURFACE_ACTIONS.includes(action))
+        throw new Error(`no action called ${String(a.action)}; use ${SURFACE_ACTIONS.join(', ')}`);
+      if (!app.landing) throw new Error('the visitor is not on the surface: call land_here first, then try again');
+      const hours = Number(a.hours ?? 0);
+      if (action === 'move_time' && (!Number.isFinite(hours) || hours === 0))
+        throw new Error('give hours: how far to move the clock, negative for earlier');
+      app.commandSurface(action, hours);
+      return { call: shown, data: action === 'move_time' ? { done: action, hours } : { done: action } };
     }
 
     case 'show_layer': {

@@ -169,7 +169,6 @@ export function App() {
           (`.hud` in index.css); on a phone they live in a sheet that peeks up from the bottom, under a thumb dial. */}
         <main className="relative min-h-0 flex-1 overflow-hidden">
           <MoonView />
-          <Copilot />
           <Orb />
           {wide ? (
             <aside
@@ -191,6 +190,13 @@ export function App() {
             </>
           )}
         </main>
+      </div>
+      {/* Luna's chat sits outside the rest, so it stays in reach (and in mid-talk) on the surface too. */}
+      <div
+        className={`pointer-events-none fixed inset-x-0 top-14 bottom-0 z-[60] ${landing ? '' : 'lg:z-20'}`}
+        inert={!opened}
+      >
+        <Copilot />
       </div>
       {landing && (
         <Suspense fallback={<SurfaceLoading />}>

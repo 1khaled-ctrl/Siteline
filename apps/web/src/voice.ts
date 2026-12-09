@@ -5,6 +5,8 @@
  * SiteLine.
  */
 
+import { hasLeft, spend } from './allowance';
+
 interface RecognitionResult {
   readonly isFinal: boolean;
   readonly 0: { readonly transcript: string };
@@ -153,8 +155,9 @@ export function stopSpeaking(): void {
 const MAX_SPEAK_CHARS = 600;
 
 let audio: AudioContext | null = null;
-/** Set when this server has no voice of its own (no endpoint, or neither voice answers): the browser speaks instead. */
-let noServerVoice = false;
+/** Until when the browser speaks instead: for good with no endpoint, and for a minute when no voice answers behind it. */
+let noServerVoiceUntilMs = 0;
+const VOICE_RETRY_MS = 60_000;
 
 /**
  * Wakes the audio output from inside a tap, the only moment iPhones allow it, with a silent sample so the tap counts.
@@ -179,7 +182,7 @@ export function unlockAudio(): void {
 
 /** A line being spoken: `done` settles when it has been said (or stopped) and names the voice used. */
 export interface Speech {
-  done: Promise<'cartesia' | 'aura' | 'browser' | 'none'>;
+  done: Promise<string>;
   stop: () => void;
 }
 
@@ -216,6 +219,14 @@ export interface PreparedLine {
   cancel: () => void;
 }
 
+interface Clip {
+  buffer: AudioBuffer;
+  voice: string;
+}
+/** Short lines she says again and again ("let me think"), kept so they are made once a visit. */
+const spokenLines = new Map<string, Clip>();
+const SHORT_LINE = 80;
+
 /**
  * Starts making one line in Luna's own voice now, to be played later: /api/speak (Cartesia) through the unlocked audio output. Lines prepared together are made at the same time, so the second is ready
  * while the first plays. Any failure, or no unlocked output, falls back to the browser's own voice when played, so she
@@ -225,9 +236,10 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
   const words = speakable(text).slice(0, MAX_SPEAK_CHARS);
   const abort = new AbortController();
   const out = audio;
-  const clip: Promise<{ buffer: AudioBuffer; voice: 'cartesia' | 'aura' } | null> =
-    !words || !out || noServerVoice
-      ? Promise.resolve(null)
+  const known = spokenLines.get(words);
+  const clip: Promise<Clip | null> =
+    known || !words || !out || Date.now() < noServerVoiceUntilMs || !hasLeft('voiceChars')
+      ? Promise.resolve(known ?? null)
       : (async () => {
           try {
             const res = await fetcher('/api/speak', {
@@ -237,11 +249,19 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
               signal: abort.signal,
             });
             if (res.ok && (res.headers.get('Content-Type') ?? '').startsWith('audio/')) {
-              const voice = res.headers.get('X-Luna-Voice') === 'cartesia' ? 'cartesia' : 'aura';
-              return { buffer: await out.decodeAudioData(await res.arrayBuffer()), voice };
+              const voice = res.headers.get('X-Luna-Voice') ?? 'server';
+              const made = { buffer: await out.decodeAudioData(await res.arrayBuffer()), voice };
+              spend('voiceChars', words.length);
+              if (words.length <= SHORT_LINE && spokenLines.size < 40) spokenLines.set(words, made);
+              return made;
             }
-            // No endpoint (a plain Vite server answers 404 with its own page) or no voice behind it: stop asking.
-            if (res.status === 404 || res.status === 503) noServerVoice = true;
+            // No endpoint (a plain Vite server answers 404 with its own page): stop asking. No voice behind it: ask
+            // again in a minute, so one bad moment doesn't cost the visitor Luna's voice for the whole visit.
+            if (res.status === 404) noServerVoiceUntilMs = Number.POSITIVE_INFINITY;
+            else if (res.status === 503) {
+              noServerVoiceUntilMs = Date.now() + VOICE_RETRY_MS;
+              console.warn(`Luna's own voice is unavailable: ${await res.text()}`);
+            }
           } catch {
             // Offline, cancelled, or audio that wouldn't decode: the browser speaks this line.
           }

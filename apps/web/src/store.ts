@@ -92,7 +92,25 @@ interface AppState extends View {
    */
   landing: LandingTarget | null;
   setLanding: (landing: LandingTarget | null) => void;
+  /** Something asked of the open surface view: `hours` moves its clock. Not saved in the link. */
+  surfaceCommand: { id: number; action: SurfaceAction; hours: number } | null;
+  commandSurface: (action: SurfaceAction, hours?: number) => void;
 }
+
+/** What Luna, or a button in her chat, can ask of the surface view while it is open. */
+export const SURFACE_ACTIONS = [
+  'light_on',
+  'light_off',
+  'third_person',
+  'first_person',
+  'labels_on',
+  'labels_off',
+  'replay_descent',
+  'skip_descent',
+  'reset_position',
+  'move_time',
+] as const;
+export type SurfaceAction = (typeof SURFACE_ACTIONS)[number];
 
 export interface JourneyTarget {
   body: LanderBody;
@@ -263,6 +281,9 @@ export const useApp = create<AppState>((set) => ({
   setJourney: (journey) => set({ journey }),
   landing: null,
   setLanding: (landing) => set({ landing }),
+  surfaceCommand: null,
+  commandSurface: (action, hours = 0) =>
+    set((s) => ({ surfaceCommand: { id: (s.surfaceCommand?.id ?? 0) + 1, action, hours } })),
 }));
 
 // The address bar keeps the site, pins, layer and lander, but not the view, date or slip, so opening the app again

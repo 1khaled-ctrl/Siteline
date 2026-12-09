@@ -164,12 +164,6 @@
     "send": "Send",
     "thinking": "Checking…",
     "intro": "Ask me anything about space or SiteLine. I can give you a tour, fly you to a planet, find a safe place to land on the Moon, land you there, or play the journey from Earth.",
-    "example1": "Does this site pass?",
-    "example2": "Why does it fail?",
-    "example3": "When does the Sun set?",
-    "example4": "Fly to Mars",
-    "example5": "Show me Apollo 11",
-    "example6": "How sure is that?",
     "readingNames": {
       "zone": "the Artemis zone",
       "sun": "Sun up",
@@ -184,7 +178,7 @@
       "flatHorizon": "Horizon taken as flat, as this spot is off the loaded terrain: {{list}}.",
       "notMeasured": "Not measured yet: {{list}}."
     },
-    "note": "Answers come from a free AI model (Google's Gemma 4 on Cloudflare Workers AI) that may only repeat numbers SiteLine itself worked out, shown with the tools it used. It reads data and moves the view; it changes nothing. When the AI isn't reachable, a simple matcher in your browser answers instead. When you talk to Luna, your voice goes to Deepgram to be turned into words (or, when Deepgram can't, to your browser's own speech service: Google's, in Chrome), and her reply's text goes to Cartesia to be spoken in her voice.",
+    "note": "Answers come from a free AI model (Google's Gemma 4 on Cloudflare Workers AI) that may only repeat numbers SiteLine itself worked out, shown with the tools it used. It reads data and moves the view; it changes nothing. When the AI isn't reachable, a simple matcher in your browser answers instead. When you talk to Luna, your voice goes to Deepgram to be turned into words (or, when Deepgram can't, to your browser's own speech service: Google's, in Chrome), and her reply's text goes to a voice service to be spoken: Cartesia or, when it can't, Microsoft Azure, Deepgram or Groq.",
     "help": "I can search the south pole for a landing site (\"Find me a landing site for a rover in March 2028\"), check the selected site (\"Does it pass?\", \"When does the Sun set?\", \"How steep is it?\"), fly the view (\"Fly to Mars\"), or open a mission (\"Show me Curiosity\").",
     "flying": "Flying to {{place}}.",
     "places": {
@@ -229,7 +223,6 @@
     "slopePending": "The slope can't be judged yet: it is measured on LOLA's 10 m terrain, which has not arrived for this spot or does not reach it (it stops at 83° S).",
     "noteBasic": "Basic mode: the free AI isn't reachable right now (or its daily allowance is used up), so a simple matcher in your browser is answering. It understands a few kinds of request and only reads data or moves the view.",
     "unverified": "Check: SiteLine didn't give these numbers: {{list}}",
-    "example7": "Would the NASA tripod lander fit here?",
     "friendly": {
       "where": "📍 {{place}}, landing {{date}}",
       "pass": "✅ Good news: this spot passes all four landing checks for that date.",
@@ -254,10 +247,71 @@
       "nextFail": "💡 Try the launch-slip slider to find a better date, or “Find a site that passes” in the side panel.",
       "nextPass": "💡 Want to check a specific lander? Ask “Would the NASA tripod lander fit here?”"
     },
-    "example8": "Find me a landing site for a rover",
+    "chips": {
+      "actions": "Things Luna can do here",
+      "asks": "Questions to ask Luna here",
+      "failed": "That didn't work: {{message}}",
+      "act": {
+        "solar": "☀️ Solar system",
+        "moon": "🌕 Moon",
+        "pole": "🧭 South pole",
+        "mars": "🔴 Mars",
+        "earth": "🌍 Earth",
+        "land": "🧑‍🚀 Land here",
+        "journey": "🚀 Play the journey",
+        "sunMap": "🗺️ Sunlight map",
+        "shadowMap": "🌑 Never-lit map",
+        "lightOn": "🔦 Light on",
+        "lightOff": "🌑 Light off",
+        "thirdPerson": "👤 Third person",
+        "firstPerson": "👁️ First person",
+        "replay": "🔁 Replay descent"
+      },
+      "ask": {
+        "tour": "Give me a tour",
+        "findSite": "Find me a landing site for a rover",
+        "howFarMars": "How far is Mars?",
+        "howFarMoon": "How far is the Moon?",
+        "aboutSaturn": "Tell me about Saturn",
+        "aboutEarth": "How strong is gravity on Earth?",
+        "aboutPlanet": "Tell me about {{name}}",
+        "aboutMission": "Tell me about {{name}}",
+        "coldMars": "How cold is Mars?",
+        "curiosity": "Show me Curiosity",
+        "apollo11": "Show me Apollo 11",
+        "passes": "Does this site pass?",
+        "sunset": "When does the Sun set?",
+        "sunsetHere": "When does the Sun set here?",
+        "steep": "How steep is it here?",
+        "tripod": "Would the NASA tripod lander fit here?",
+        "sure": "How sure is that?"
+      }
+    },
+    "surface": {
+      "light_on": "Light's on! Now you can see the ground around you.",
+      "light_off": "Light's off, back to the real light of the moment.",
+      "third_person": "Here's you, from behind.",
+      "first_person": "Back behind your own visor.",
+      "replay_descent": "Coming down again!",
+      "skip_descent": "Straight to the ground.",
+      "reset_position": "Back at your touchdown point."
+    },
+    "allowance": {
+      "questions": "You've used today's share of my free AI, which every visitor shares. I'll keep helping with my simpler built-in answers until it refills at midnight UTC."
+    },
     "agent": {
       "working": "Working…",
       "thinking": "Thinking…",
+      "thinkFirst": [
+        "Good question, let me think.",
+        "Hmm, let me check that for you.",
+        "One moment, I'm looking into it."
+      ],
+      "thinkStill": [
+        "I'm still here, just working it out.",
+        "Still on it, this one takes a little longer.",
+        "Thanks for waiting, I'm still working on it."
+      ],
       "listening": "Listening…",
       "searching": "Searching {{region}} ({{done}} of {{of}})",
       "fitting": "Checking the {{robot}} at site {{done}} of {{of}}",
@@ -281,7 +335,8 @@
         "space_facts": "Looking up the numbers",
         "land_here": "Landing on the surface",
         "simulate_journey": "Starting the journey simulation",
-        "close_view": "Back to the map"
+        "close_view": "Back to the map",
+        "surface_control": "Adjusting the surface view"
       },
       "sitesTitle": "Sites that pass all four checks, landing {{date}}",
       "sitesNone": "No site passes all four checks for a landing on {{date}}. Try a date a few days later, or a launch slip.",
@@ -350,7 +405,7 @@
       "confirm": "Sending what Luna heard…",
       "sendNow": "Send now",
       "edit": "Edit",
-      "note": "Talking with Luna. Your voice goes to Deepgram to be turned into words, or, when Deepgram can't, to your browser's own speech service (Google's, in Chrome; Safari may do it on your device). The words go to Luna's free AI (Gemma 4 on Cloudflare Workers AI), and her reply's text goes to Cartesia to be spoken in her voice. The tools still run here in your browser, so every number she gives comes from SiteLine's own checks."
+      "note": "Talking with Luna. Your voice goes to Deepgram to be turned into words, or, when Deepgram can't, to your browser's own speech service (Google's, in Chrome; Safari may do it on your device). The words go to Luna's free AI (Gemma 4 on Cloudflare Workers AI), and her reply's text goes to a voice service to be spoken: Cartesia or, when it can't, Microsoft Azure, Deepgram or Groq. The tools still run here in your browser, so every number she gives comes from SiteLine's own checks."
     },
     "chat": {
       "greet": "Hi! I'm Luna 👋 I can fly you to any planet, tell you how far away it is and how long the trip takes, or find a safe place to land on the Moon. What would you like to do?",

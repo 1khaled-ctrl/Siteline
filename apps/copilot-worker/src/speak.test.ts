@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { speakable } from '../../web/src/voice';
 import {
   AURA,
@@ -9,6 +9,7 @@ import {
   speak,
   speakAllowed,
   speakableText,
+  wakeProviders,
 } from './speak';
 
 const post = (body: unknown, origin = 'http://localhost:5173', ip = 'ip-default') =>
@@ -47,6 +48,71 @@ describe('speakAllowed', () => {
 });
 
 describe('speak', () => {
+  beforeEach(wakeProviders);
+
+  it('goes down the providers until one speaks, and leaves one that failed alone for a while', async () => {
+    const hosts: string[] = [];
+    const fetcher = (async (url: string) => {
+      const host = new URL(url).hostname;
+      hosts.push(host);
+      return host.includes('groq')
+        ? new Response('x', { headers: { 'Content-Type': 'audio/wav' } })
+        : new Response('{}', { status: host.includes('cartesia') ? 402 : 401 });
+    }) as unknown as typeof fetch;
+    const env = {
+      CARTESIA_API_KEY: 'a',
+      AZURE_SPEECH_KEY: 'b',
+      AZURE_SPEECH_REGION: 'westeurope',
+      DEEPGRAM_API_KEY: 'c',
+      GROQ_API_KEY: 'd',
+    };
+    const res = await speak(post({ text: 'Hello' }, undefined, 'ip-chain'), env, 0, fetcher);
+    expect(res.headers.get('X-Luna-Voice')).toBe('groq');
+    expect(res.headers.get('Content-Type')).toBe('audio/wav');
+    expect(hosts).toEqual([
+      'api.cartesia.ai',
+      'westeurope.tts.speech.microsoft.com',
+      'api.deepgram.com',
+      'api.groq.com',
+    ]);
+    await speak(post({ text: 'Again' }, undefined, 'ip-chain'), env, 1_000, fetcher);
+    expect(hosts.slice(4)).toEqual(['api.groq.com']);
+    await speak(post({ text: 'Later' }, undefined, 'ip-chain'), env, 6 * 60_000, fetcher);
+    expect(hosts[5]).toBe('api.cartesia.ai');
+    // Too long a line for Groq, and the rest failing: the reason says what each one answered.
+    wakeProviders();
+    const none = await speak(post({ text: 'word '.repeat(60) }, undefined, 'ip-chain'), env, 0, fetcher);
+    expect(await none.json()).toEqual({ error: 'no_voice', reason: 'cartesia_402,azure_401,deepgram_401' });
+  });
+
+  it('never lets a reply or a setting break out of the Azure request', async () => {
+    const fetcher = vi.fn(async () => mp3()) as unknown as typeof fetch;
+    const env = { AZURE_SPEECH_KEY: 'b', AZURE_SPEECH_REGION: 'westeurope' };
+    await speak(post({ text: 'A <b> & "c"' }, undefined, 'ip-xml'), env, 0, fetcher);
+    const init = (fetcher as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
+    expect(String(init.body)).toContain('A &lt;b&gt; &amp; &quot;c&quot;');
+    const odd = { ...env, AZURE_SPEECH_REGION: 'evil.com/' };
+    expect((await speak(post({ text: 'x' }, undefined, 'ip-xml'), odd, 0, fetcher)).status).toBe(503);
+  });
+
+  it('speaks a repeated line from the cache', async () => {
+    const kept = new Map<string, Response>();
+    const cache = {
+      store: {
+        match: async (k: RequestInfo | URL) => kept.get(String(k))?.clone(),
+        put: async (k: RequestInfo | URL, r: Response) => void kept.set(String(k), r),
+      },
+      later: () => {},
+    };
+    const fetcher = vi.fn(async () => mp3()) as unknown as typeof fetch;
+    const env = { CARTESIA_API_KEY: 'k' };
+    const first = await speak(post({ text: 'Hello' }, undefined, 'ip-k'), env, 0, fetcher, cache);
+    const again = await speak(post({ text: 'Hello' }, undefined, 'ip-k'), env, 0, fetcher, cache);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(await again.arrayBuffer())).toEqual(new Uint8Array(await first.arrayBuffer()));
+    expect(again.headers.get('X-Luna-Voice')).toBe('cartesia');
+  });
+
   it('speaks with Cartesia in Luna’s voice, and leaves Workers AI’s daily allocation to the chat', async () => {
     const ai = { run: vi.fn(async () => new Response(new Uint8Array([1, 2, 3])).body) };
     const fetcher = vi.fn(async () => mp3()) as unknown as typeof fetch;
@@ -78,7 +144,7 @@ describe('speak', () => {
     const refused = vi.fn(async () => new Response('{"error":"quota"}', { status: 402 })) as unknown as typeof fetch;
     const off = await speak(post({ text: 'Hello' }, undefined, 'ip-a'), { CARTESIA_API_KEY: 'k', AI: ai }, 0, refused);
     expect(off.status).toBe(503);
-    expect(await off.json()).toEqual({ error: 'no_voice' });
+    expect(await off.json()).toEqual({ error: 'no_voice', reason: 'cartesia_402' });
     expect(ai.run).not.toHaveBeenCalled();
     const on = await speak(
       post({ text: 'Hello' }, undefined, 'ip-a2'),
@@ -94,7 +160,7 @@ describe('speak', () => {
     const ai = { run: vi.fn(async () => Promise.reject(new Error('4006: daily free allocation used'))) };
     const res = await speak(post({ text: 'Hello' }, undefined, 'ip-n'), { AI: ai, LUNA_AURA: 'on' }, 0);
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'no_voice' });
+    expect(await res.json()).toEqual({ error: 'no_voice', reason: 'aura_unreachable' });
     expect(ai.run).toHaveBeenCalledTimes(1);
   });
 
