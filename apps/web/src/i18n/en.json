@@ -184,7 +184,7 @@
       "flatHorizon": "Horizon taken as flat, as this spot is off the loaded terrain: {{list}}.",
       "notMeasured": "Not measured yet: {{list}}."
     },
-    "note": "Answers come from a free AI model (Google's Gemma 4 on Cloudflare Workers AI) that may only repeat numbers SiteLine itself worked out, shown with the tools it used. It reads data and moves the view; it changes nothing. When the AI isn't reachable, a simple matcher in your browser answers instead. When you talk to Luna, your voice goes to Deepgram to be turned into words (or, when Deepgram can't, to your browser's own speech service: Google's, in Chrome), and her reply's text goes to Cloudflare (Deepgram's Aura voice), or Cartesia when Cloudflare can't, to be spoken in her voice.",
+    "note": "Answers come from a free AI model (Google's Gemma 4 on Cloudflare Workers AI) that may only repeat numbers SiteLine itself worked out, shown with the tools it used. It reads data and moves the view; it changes nothing. When the AI isn't reachable, a simple matcher in your browser answers instead. When you talk to Luna, your voice goes to Deepgram to be turned into words (or, when Deepgram can't, to your browser's own speech service: Google's, in Chrome), and her reply's text goes to Cartesia to be spoken in her voice.",
     "help": "I can search the south pole for a landing site (\"Find me a landing site for a rover in March 2028\"), check the selected site (\"Does it pass?\", \"When does the Sun set?\", \"How steep is it?\"), fly the view (\"Fly to Mars\"), or open a mission (\"Show me Curiosity\").",
     "flying": "Flying to {{place}}.",
     "places": {
@@ -350,7 +350,7 @@
       "confirm": "Sending what Luna heard…",
       "sendNow": "Send now",
       "edit": "Edit",
-      "note": "Talking with Luna. Your voice goes to Deepgram to be turned into words, or, when Deepgram can't, to your browser's own speech service (Google's, in Chrome; Safari may do it on your device). The words go to Luna's free AI (Gemma 4 on Cloudflare Workers AI), and her reply's text goes to Cloudflare (Deepgram's Aura voice), or Cartesia when Cloudflare can't, to be spoken in her voice. The tools still run here in your browser, so every number she gives comes from SiteLine's own checks."
+      "note": "Talking with Luna. Your voice goes to Deepgram to be turned into words, or, when Deepgram can't, to your browser's own speech service (Google's, in Chrome; Safari may do it on your device). The words go to Luna's free AI (Gemma 4 on Cloudflare Workers AI), and her reply's text goes to Cartesia to be spoken in her voice. The tools still run here in your browser, so every number she gives comes from SiteLine's own checks."
     },
     "chat": {
       "greet": "Hi! I'm Luna 👋 I can fly you to any planet, tell you how far away it is and how long the trip takes, or find a safe place to land on the Moon. What would you like to do?",
