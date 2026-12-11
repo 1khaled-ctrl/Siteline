@@ -3,12 +3,14 @@ import { speakable } from '../../web/src/voice';
 import {
   AURA,
   CARTESIA,
+  DEEPGRAM_SPEAK,
   LUNA_VOICE_ID,
   MAX_SPEAK_CHARS,
   readSpeakText,
   speak,
   speakAllowed,
   speakableText,
+  voiceFor,
 } from './speak';
 
 const post = (body: unknown, origin = 'http://localhost:5173', ip = 'ip-default') =>
@@ -106,5 +108,85 @@ describe('speak', () => {
     expect(await (await speak(post('nope', undefined, 'ip-b'), env)).json()).toEqual({ error: 'bad_request' });
     expect(await (await speak(post({ text: '👋' }, undefined, 'ip-e'), env)).json()).toEqual({ error: 'empty' });
     expect(env.AI.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('the voice order: Cartesia, Deepgram Aura, Workers AI Aura, the browser', () => {
+  /** A fetcher that answers per service: `ok`, a refusal (status) or `down` (unreachable). */
+  const services = (cartesia: 'ok' | number | 'down', deepgram: 'ok' | number | 'down') =>
+    vi.fn(async (url: string) => {
+      const how = url === CARTESIA.url ? cartesia : url === DEEPGRAM_SPEAK.url ? deepgram : 404;
+      if (how === 'down') throw new TypeError('fetch failed');
+      return how === 'ok' ? mp3() : new Response('{"err_code":"INVALID_AUTH"}', { status: how });
+    }) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  const workersAi = (ok: boolean) => ({
+    run: vi.fn(async () => (ok ? new Response(new Uint8Array([1])).body : Promise.reject(new Error('4006')))),
+  });
+  const keys = { CARTESIA_API_KEY: 'sk_car_test', DEEPGRAM_API_KEY: 'dg_test' };
+
+  it('1. Cartesia first, when its key is set; Deepgram and Workers AI are not asked', async () => {
+    const fetcher = services('ok', 'ok');
+    const ai = workersAi(true);
+    const v = await voiceFor('Hello', { ...keys, AI: ai, LUNA_AURA: 'on' }, fetcher);
+    expect(v).toMatchObject({ voice: 'cartesia', via: 'cartesia' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(ai.run).not.toHaveBeenCalled();
+  });
+
+  it('2. Deepgram Aura 2 "luna" directly when Cartesia refuses, is down, or has no key', async () => {
+    for (const cartesia of [402, 'down'] as const) {
+      const fetcher = services(cartesia, 'ok');
+      const v = await voiceFor('Hello', keys, fetcher);
+      expect(v).toMatchObject({ voice: 'aura', via: 'deepgram' });
+      const [url, init] = fetcher.mock.calls[1] as [string, RequestInit];
+      expect(url).toBe('https://api.deepgram.com/v1/speak?model=aura-2-luna-en&encoding=mp3');
+      expect((init.headers as Record<string, string>).Authorization).toBe('Token dg_test');
+      expect(JSON.parse(String(init.body))).toEqual({ text: 'Hello' });
+    }
+    const noCartesia = services('ok', 'ok');
+    expect(await voiceFor('Hi', { DEEPGRAM_API_KEY: 'dg_test' }, noCartesia)).toMatchObject({ via: 'deepgram' });
+    expect(noCartesia.mock.calls[0][0]).toBe(DEEPGRAM_SPEAK.url);
+  });
+
+  it('3. Workers AI Aura when Deepgram refuses or is down, only with LUNA_AURA=on', async () => {
+    for (const deepgram of [401, 402, 'down'] as const) {
+      const ai = workersAi(true);
+      const v = await voiceFor('Hello', { ...keys, AI: ai, LUNA_AURA: 'on' }, services(402, deepgram));
+      expect(v).toMatchObject({ voice: 'aura', via: 'workers-ai' });
+      expect(ai.run).toHaveBeenCalledWith(AURA.model, { text: 'Hello', speaker: 'luna', encoding: 'mp3' });
+    }
+    const off = workersAi(true);
+    expect(await voiceFor('Hello', { ...keys, AI: off }, services(402, 401))).toBeNull();
+    expect(off.run).not.toHaveBeenCalled();
+  });
+
+  it('4. no_voice when every step fails, so the browser speaks; the speak endpoint names the service', async () => {
+    const res = await speak(
+      post({ text: 'Hello' }, undefined, 'ip-order-1'),
+      { ...keys, AI: workersAi(false), LUNA_AURA: 'on' },
+      0,
+      services('down', 402),
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'no_voice' });
+    const ok = await speak(post({ text: 'Hello' }, undefined, 'ip-order-2'), keys, 0, services(402, 'ok'));
+    expect(ok.headers.get('X-Luna-Voice')).toBe('aura');
+    expect(ok.headers.get('X-Luna-Via')).toBe('deepgram');
+  });
+
+  it('never logs a key or the visitor’s text', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((k) =>
+      vi.spyOn(console, k).mockImplementation(() => {}),
+    );
+    await speak(
+      post({ text: 'my secret question' }, undefined, 'ip-order-3'),
+      { ...keys, AI: workersAi(false), LUNA_AURA: 'on' },
+      0,
+      services('down', 'down'),
+    );
+    for (const spy of spies) {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
   });
 });
