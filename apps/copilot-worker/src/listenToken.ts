@@ -58,6 +58,15 @@ export async function listenToken(
   if (!key) return json({ error: 'no_listen' }, 503);
   const ip = request.headers.get('CF-Connecting-IP') ?? 'local';
   if (!listenAllowed(ip, nowMs)) return json({ error: 'rate_limited' }, 429);
+  const granted = await grantListenToken(key, fetcher);
+  return granted ? json(granted) : json({ error: 'grant_failed' }, 502);
+}
+
+/** A fresh token from Deepgram for this key, or null when Deepgram refuses or can't be reached. Also used by /api/health. */
+export async function grantListenToken(
+  key: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ token: string; expiresIn: number } | null> {
   try {
     const res = await fetcher(DEEPGRAM_GRANT_URL, {
       method: 'POST',
@@ -68,11 +77,11 @@ export async function listenToken(
       const body = (await res.json()) as { access_token?: unknown; expires_in?: unknown };
       if (typeof body.access_token === 'string' && body.access_token) {
         const expiresIn = typeof body.expires_in === 'number' ? body.expires_in : LISTEN_TOKEN_TTL_S;
-        return json({ token: body.access_token, expiresIn });
+        return { token: body.access_token, expiresIn };
       }
     }
   } catch {
     // Deepgram unreachable: the browser listens with its own speech recognition.
   }
-  return json({ error: 'grant_failed' }, 502);
+  return null;
 }
