@@ -19,11 +19,13 @@ import { findLander } from '../landers';
 import { siteOnScreen } from '../landingAgent';
 import { type Ear, openEar } from '../listenDeepgram';
 import type { LiveSession, LiveState } from '../liveVoice';
+import { logGreeting, logTurn, type TurnTimes } from '../lunaTiming';
 import { physics, queryFor, URLS } from '../physics';
 import { sound } from '../sound';
 import type { SpaceFacts } from '../spaceFacts';
 import { useStage } from '../stage';
 import { type MoonView, useApp } from '../store';
+import { type Backups, backupNoteKey, NO_BACKUPS } from '../talkStatus';
 import { CHECK_KEYS } from '../verdict';
 import {
   audioOutput,
@@ -98,6 +100,8 @@ export function Copilot() {
   const [mode, setMode] = useState<Mode>('unknown');
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string>();
+  /** The backups a talk is using (the browser's voice, the browser's listening), named in one line in the banner. */
+  const [backups, setBackups] = useState<Backups>(NO_BACKUPS);
   /** Replies are read aloud after a question asked by voice, until the visitor types again. */
   const [speakReplies, setSpeakReplies] = useState(false);
   const history = useRef<ChatMessage[]>([]);
@@ -131,6 +135,8 @@ export function Copilot() {
   const ear = useRef<Ear | null>(null);
   /** The short wait before heard words are sent, while it runs: "Send now" and "Edit" act on it. */
   const confirm = useRef<ReturnType<typeof confirmWindow> | null>(null);
+  /** The moments of one spoken turn, for the console's timing line (lunaTiming.ts). */
+  const timing = useRef<TurnTimes | null>(null);
   const [heardPending, setHeardPending] = useState(false);
   /** The visitor is speaking in the live call right now (LiveKit's voice activity, ahead of the transcript). */
   const [youSpeaking, setYouSpeaking] = useState(false);
@@ -243,20 +249,33 @@ export function Copilot() {
    * words go sentence by sentence, each sentence's audio made at once, so she starts on the first while the rest are
    * still being made.
    */
-  const voiceOut = (text: string, queue = false): Promise<void> => {
+  const voiceOut = (
+    text: string,
+    queue = false,
+    onFirstSound?: (from: Awaited<Speech['started']>) => void,
+  ): Promise<void> => {
     if (!queue) hush();
     const turn = speechTurn.current;
-    for (const sentence of sentences(text)) {
+    // The first words of an answer to a spoken question: the turn's timing ends when they start to sound.
+    const times = timing.current?.sentAt !== undefined && timing.current.replyAt === undefined ? timing.current : null;
+    if (times) times.replyAt = performance.now();
+    sentences(text).forEach((sentence, i) => {
       const prepared = prepareLuna(sentence, i18n.language);
       speechChain.current = speechChain.current.then(async () => {
         if (turn !== speechTurn.current) return prepared.cancel();
         const line = prepared.play();
+        if (i === 0)
+          void line.started.then((from) => {
+            if (times) logTurn(times, performance.now(), from);
+            onFirstSound?.(from);
+          });
         speech.current = line;
         if (talk.current) setLiveState('speaking');
-        await line.done;
+        const said = await line.done;
+        if (said === 'browser' && talk.current) setBackups((b) => (b.voice ? b : { ...b, voice: true }));
         if (speech.current === line) speech.current = null;
       });
-    }
+    });
     return speechChain.current;
   };
 
@@ -730,6 +749,7 @@ export function Copilot() {
       deepgram.close();
       ear.current = null;
       if (!voice) return { error: 'unsupported' };
+      setBackups((b) => ({ ...b, ears: true }));
     }
     return hearInBrowser();
   };
@@ -778,6 +798,7 @@ export function Copilot() {
           continue;
         }
         quiet = 0;
+        timing.current = { heardAt: performance.now() };
         // The heard words wait in the box for a moment, so a mishearing can be caught before Luna answers: "Send now"
         // or Enter sends them at once, and "Edit" or typing stops the wait so they can be corrected.
         setText(heard.text);
@@ -803,6 +824,7 @@ export function Copilot() {
           return endTalk();
         }
         setLiveState('thinking');
+        if (timing.current) timing.current.sentAt = performance.now();
         await send(said, true);
       }
     } finally {
@@ -820,11 +842,14 @@ export function Copilot() {
     setMuted(false);
     setSpeakReplies(true);
     setVoiceError(undefined);
+    setBackups(NO_BACKUPS);
     const hello = t('copilot.talk.greeting');
     add({ from: 'siteline', text: hello });
     setLiveState('speaking');
+    const tappedAt = performance.now();
+    timing.current = null;
     // The mic through Deepgram opens while she greets; without it, the browser's own recognition listens.
-    const greeting = voiceOut(hello);
+    const greeting = voiceOut(hello, false, (from) => logGreeting(tappedAt, performance.now(), from));
     ear.current ??= await openEar(audioOutput()).catch(() => null);
     if (!talk.current) {
       ear.current?.close();
@@ -832,6 +857,7 @@ export function Copilot() {
       return;
     }
     if (!voice && !ear.current) setVoiceError(t('copilot.talk.type'));
+    else if (!ear.current) setBackups((b) => ({ ...b, ears: true }));
     await greeting;
     void talkLoop();
   };
@@ -965,6 +991,7 @@ export function Copilot() {
   // The browser's own speech is only a fallback: its mic shows where live voice is not set up.
   const browserMic = voice && liveUnavailable && !liveState;
   const last = log.at(-1);
+  const backupNote = backupNoteKey(backups);
   /** Whether the talk can listen at all: Deepgram, or the browser's own recognition. */
   const canHear = voice || ear.current !== null;
 
@@ -1020,6 +1047,11 @@ export function Copilot() {
                     ? t('copilot.live.mutedHint')
                     : t('copilot.live.onHint')}
               </span>
+              {talk.current && backupNote && (
+                <span className="mt-0.5 block text-[11px] text-warn" data-testid="luna-backup">
+                  {t(backupNote)}
+                </span>
+              )}
             </span>
             <button
               type="button"

@@ -15,7 +15,7 @@ const MAX_TOKENS = 700;
  * Gemma 4 thinks before it answers unless told not to, and the thinking can use up the whole reply budget: the answer
  * then comes back empty after 15 to 35 seconds and Luna drops into basic mode. Asking for no thinking avoids that.
  */
-const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
+export const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 /** An agent turn adds a call and its results each round, so a chat runs longer than plain questions. */
 const MAX_MESSAGES = 48;
 const MAX_BODY_BYTES = 96_000;
