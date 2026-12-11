@@ -339,9 +339,9 @@
     "talk": {
       "greeting": "Hi, I'm Luna, SiteLine's guide! I can give you a quick tour, fly you to any planet, or find a safe place to land on the Moon. What would you like?",
       "bye": "Thanks for talking with me! Tap Talk live any time to start again.",
-      "backupVoice": "Using the backup voice: Luna's own voice isn't answering right now.",
-      "backupEars": "Using the backup listening: your browser's own speech recognition.",
-      "backupBoth": "Using the backup voice and the backup listening (your browser's own).",
+      "backupVoice": "Using the backup voice.",
+      "backupEars": "Using the backup listening (your browser's).",
+      "backupBoth": "Using the backup voice and listening.",
       "type": "Your browser can't listen (Firefox has no speech recognition), so type your question below and Luna will answer out loud.",
       "paused": "Luna stopped listening because it went quiet. Tap Resume when you want to talk again.",
       "hint": "Just talk; Luna listens again after each answer. Say \"bye\" or tap End call when you're done.",
