@@ -5,7 +5,9 @@
  * and still sound like her when every voice service is down. Any other line is made as it is spoken.
  */
 import en from './i18n/en.json';
+
 export { LINES_INDEX_URL, type LinesIndex, lineFileUrl, lineKey } from './lunaAudio';
+
 import { REGIONS } from './regions';
 import { sentences, speakable } from './voice';
 

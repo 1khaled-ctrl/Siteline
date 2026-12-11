@@ -19,11 +19,13 @@ import { findLander } from '../landers';
 import { siteOnScreen } from '../landingAgent';
 import { type Ear, openEar } from '../listenDeepgram';
 import type { LiveSession, LiveState } from '../liveVoice';
+import { logGreeting, logTurn, type TurnTimes } from '../lunaTiming';
 import { physics, queryFor, URLS } from '../physics';
 import { sound } from '../sound';
 import type { SpaceFacts } from '../spaceFacts';
 import { useStage } from '../stage';
 import { type MoonView, useApp } from '../store';
+import { type Backups, backupNoteKey, NO_BACKUPS } from '../talkStatus';
 import { CHECK_KEYS } from '../verdict';
 import {
   audioOutput,
@@ -38,7 +40,6 @@ import {
   stopSpeaking,
   unlockAudio,
 } from '../voice';
-import { logGreeting, logTurn, type TurnTimes } from '../lunaTiming';
 import { LunaMark } from './LunaMark';
 import { Spinner } from './ViewStatus';
 
@@ -99,6 +100,8 @@ export function Copilot() {
   const [mode, setMode] = useState<Mode>('unknown');
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string>();
+  /** The backups a talk is using (the browser's voice, the browser's listening), named in one line in the banner. */
+  const [backups, setBackups] = useState<Backups>(NO_BACKUPS);
   /** Replies are read aloud after a question asked by voice, until the visitor types again. */
   const [speakReplies, setSpeakReplies] = useState(false);
   const history = useRef<ChatMessage[]>([]);
@@ -268,7 +271,8 @@ export function Copilot() {
           });
         speech.current = line;
         if (talk.current) setLiveState('speaking');
-        await line.done;
+        const said = await line.done;
+        if (said === 'browser' && talk.current) setBackups((b) => (b.voice ? b : { ...b, voice: true }));
         if (speech.current === line) speech.current = null;
       });
     });
@@ -745,6 +749,7 @@ export function Copilot() {
       deepgram.close();
       ear.current = null;
       if (!voice) return { error: 'unsupported' };
+      setBackups((b) => ({ ...b, ears: true }));
     }
     return hearInBrowser();
   };
@@ -837,6 +842,7 @@ export function Copilot() {
     setMuted(false);
     setSpeakReplies(true);
     setVoiceError(undefined);
+    setBackups(NO_BACKUPS);
     const hello = t('copilot.talk.greeting');
     add({ from: 'siteline', text: hello });
     setLiveState('speaking');
@@ -851,6 +857,7 @@ export function Copilot() {
       return;
     }
     if (!voice && !ear.current) setVoiceError(t('copilot.talk.type'));
+    else if (!ear.current) setBackups((b) => ({ ...b, ears: true }));
     await greeting;
     void talkLoop();
   };
@@ -984,6 +991,7 @@ export function Copilot() {
   // The browser's own speech is only a fallback: its mic shows where live voice is not set up.
   const browserMic = voice && liveUnavailable && !liveState;
   const last = log.at(-1);
+  const backupNote = backupNoteKey(backups);
   /** Whether the talk can listen at all: Deepgram, or the browser's own recognition. */
   const canHear = voice || ear.current !== null;
 
@@ -1039,6 +1047,11 @@ export function Copilot() {
                     ? t('copilot.live.mutedHint')
                     : t('copilot.live.onHint')}
               </span>
+              {talk.current && backupNote && (
+                <span className="mt-0.5 block text-[11px] text-warn" data-testid="luna-backup">
+                  {t(backupNote)}
+                </span>
+              )}
             </span>
             <button
               type="button"
