@@ -4,6 +4,7 @@
  * (Cartesia), with the browser's speech synthesis as the fallback. No audio of the visitor goes to
  * SiteLine.
  */
+import { type Clip, loadLines, lunaClip } from './lunaAudio';
 
 interface RecognitionResult {
   readonly isFinal: boolean;
@@ -153,8 +154,6 @@ export function stopSpeaking(): void {
 const MAX_SPEAK_CHARS = 600;
 
 let audio: AudioContext | null = null;
-/** Set when this server has no voice of its own (no endpoint, or neither voice answers): the browser speaks instead. */
-let noServerVoice = false;
 
 /**
  * Wakes the audio output from inside a tap, the only moment iPhones allow it, with a silent sample so the tap counts.
@@ -168,6 +167,8 @@ export function unlockAudio(): void {
   try {
     audio ??= new Ctx();
     if (audio.state === 'suspended') void audio.resume();
+    // The ready-made lines' index, so the greeting that follows this tap is already on its way.
+    void loadLines();
     const tick = audio.createBufferSource();
     tick.buffer = audio.createBuffer(1, 1, 22_050);
     tick.connect(audio.destination);
@@ -180,11 +181,21 @@ export function unlockAudio(): void {
 /** A line being spoken: `done` settles when it has been said (or stopped) and names the voice used. */
 export interface Speech {
   done: Promise<'cartesia' | 'aura' | 'browser' | 'none'>;
+  /**
+   * Settles as the line starts to sound, naming where its audio came from (`browser` for the browser's own voice), or
+   * `none` when it never does (stopped first, or nothing to say).
+   */
+  started: Promise<Clip['from'] | 'browser' | 'none'>;
   stop: () => void;
 }
 
 /** The browser's own voice for one line, settling when it ends; Chrome sometimes never says so, hence the timer. */
-function browserSay(words: string, language: string, onStop: (stop: () => void) => void): Promise<void> {
+function browserSay(
+  words: string,
+  language: string,
+  onStop: (stop: () => void) => void,
+  onStart: () => void = () => {},
+): Promise<void> {
   return new Promise((resolve) => {
     if (!canSpeak()) return resolve();
     const u = new SpeechSynthesisUtterance(words);
@@ -197,6 +208,7 @@ function browserSay(words: string, language: string, onStop: (stop: () => void) 
       clearTimeout(timer);
       resolve();
     };
+    u.onstart = onStart;
     u.onend = end;
     u.onerror = end;
     onStop(() => {
@@ -225,33 +237,28 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
   const words = speakable(text).slice(0, MAX_SPEAK_CHARS);
   const abort = new AbortController();
   const out = audio;
-  const clip: Promise<{ buffer: AudioBuffer; voice: 'cartesia' | 'aura' } | null> =
-    !words || !out || noServerVoice
+  const clip: Promise<{ buffer: AudioBuffer; voice: Clip['voice']; from: Clip['from'] } | null> =
+    !words || !out
       ? Promise.resolve(null)
       : (async () => {
           try {
-            const res = await fetcher('/api/speak', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: words }),
-              signal: abort.signal,
-            });
-            if (res.ok && (res.headers.get('Content-Type') ?? '').startsWith('audio/')) {
-              const voice = res.headers.get('X-Luna-Voice') === 'cartesia' ? 'cartesia' : 'aura';
-              return { buffer: await out.decodeAudioData(await res.arrayBuffer()), voice };
-            }
-            // No endpoint (a plain Vite server answers 404 with its own page) or no voice behind it: stop asking.
-            if (res.status === 404 || res.status === 503) noServerVoice = true;
+            const made = await lunaClip(words, fetcher, abort.signal);
+            if (!made) return null;
+            return { buffer: await out.decodeAudioData(made.bytes), voice: made.voice, from: made.from };
           } catch {
-            // Offline, cancelled, or audio that wouldn't decode: the browser speaks this line.
+            // Audio that wouldn't decode: the browser speaks this line.
+            return null;
           }
-          return null;
         })();
   return {
     cancel: () => abort.abort(),
     play: () => {
       let stopped = false;
       let stopNow = () => {};
+      let markStarted: (from: Awaited<Speech['started']>) => void = () => {};
+      const started = new Promise<Awaited<Speech['started']>>((resolve) => {
+        markStarted = resolve;
+      });
       const done = (async (): Promise<Awaited<Speech['done']>> => {
         if (!words) return 'none';
         const made = await clip;
@@ -271,16 +278,25 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
               resolve();
             };
             src.start();
+            markStarted(made.from);
           });
           return made.voice;
         }
-        await browserSay(words, language, (s) => {
-          stopNow = s;
-        });
+        await browserSay(
+          words,
+          language,
+          (s) => {
+            stopNow = s;
+          },
+          () => markStarted('browser'),
+        );
         return 'browser';
       })();
+      // A line that ends without ever sounding settles `started` too.
+      void done.then(() => markStarted('none'));
       return {
         done,
+        started,
         stop: () => {
           stopped = true;
           abort.abort();
