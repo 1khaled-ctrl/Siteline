@@ -38,6 +38,7 @@ import {
   stopSpeaking,
   unlockAudio,
 } from '../voice';
+import { logGreeting, logTurn, type TurnTimes } from '../lunaTiming';
 import { LunaMark } from './LunaMark';
 import { Spinner } from './ViewStatus';
 
@@ -131,6 +132,8 @@ export function Copilot() {
   const ear = useRef<Ear | null>(null);
   /** The short wait before heard words are sent, while it runs: "Send now" and "Edit" act on it. */
   const confirm = useRef<ReturnType<typeof confirmWindow> | null>(null);
+  /** The moments of one spoken turn, for the console's timing line (lunaTiming.ts). */
+  const timing = useRef<TurnTimes | null>(null);
   const [heardPending, setHeardPending] = useState(false);
   /** The visitor is speaking in the live call right now (LiveKit's voice activity, ahead of the transcript). */
   const [youSpeaking, setYouSpeaking] = useState(false);
@@ -243,20 +246,32 @@ export function Copilot() {
    * words go sentence by sentence, each sentence's audio made at once, so she starts on the first while the rest are
    * still being made.
    */
-  const voiceOut = (text: string, queue = false): Promise<void> => {
+  const voiceOut = (
+    text: string,
+    queue = false,
+    onFirstSound?: (from: Awaited<Speech['started']>) => void,
+  ): Promise<void> => {
     if (!queue) hush();
     const turn = speechTurn.current;
-    for (const sentence of sentences(text)) {
+    // The first words of an answer to a spoken question: the turn's timing ends when they start to sound.
+    const times = timing.current?.sentAt !== undefined && timing.current.replyAt === undefined ? timing.current : null;
+    if (times) times.replyAt = performance.now();
+    sentences(text).forEach((sentence, i) => {
       const prepared = prepareLuna(sentence, i18n.language);
       speechChain.current = speechChain.current.then(async () => {
         if (turn !== speechTurn.current) return prepared.cancel();
         const line = prepared.play();
+        if (i === 0)
+          void line.started.then((from) => {
+            if (times) logTurn(times, performance.now(), from);
+            onFirstSound?.(from);
+          });
         speech.current = line;
         if (talk.current) setLiveState('speaking');
         await line.done;
         if (speech.current === line) speech.current = null;
       });
-    }
+    });
     return speechChain.current;
   };
 
@@ -778,6 +793,7 @@ export function Copilot() {
           continue;
         }
         quiet = 0;
+        timing.current = { heardAt: performance.now() };
         // The heard words wait in the box for a moment, so a mishearing can be caught before Luna answers: "Send now"
         // or Enter sends them at once, and "Edit" or typing stops the wait so they can be corrected.
         setText(heard.text);
@@ -803,6 +819,7 @@ export function Copilot() {
           return endTalk();
         }
         setLiveState('thinking');
+        if (timing.current) timing.current.sentAt = performance.now();
         await send(said, true);
       }
     } finally {
@@ -823,8 +840,10 @@ export function Copilot() {
     const hello = t('copilot.talk.greeting');
     add({ from: 'siteline', text: hello });
     setLiveState('speaking');
+    const tappedAt = performance.now();
+    timing.current = null;
     // The mic through Deepgram opens while she greets; without it, the browser's own recognition listens.
-    const greeting = voiceOut(hello);
+    const greeting = voiceOut(hello, false, (from) => logGreeting(tappedAt, performance.now(), from));
     ear.current ??= await openEar(audioOutput()).catch(() => null);
     if (!talk.current) {
       ear.current?.close();
