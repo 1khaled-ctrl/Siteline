@@ -99,6 +99,19 @@ describe('lunaClip', () => {
     expect(await lunaClip(hello, fetcher)).toMatchObject({ from: 'file' });
   });
 
+  it('hands a line the server makes back as it streams in, and still remembers it once it is all in', async () => {
+    const fetcher = site({ speak: () => mp3('aura') });
+    const clip = await lunaClip('Mars is far.', fetcher, undefined, { stream: true });
+    if (!clip || !('stream' in clip)) throw new Error('expected a stream');
+    expect(clip.voice).toBe('aura');
+    expect(new Uint8Array(await new Response(clip.stream).arrayBuffer())).toEqual(
+      new Uint8Array([0xff, 0xfb, 0x90, 0x00]),
+    );
+    expect((await clip.full)?.byteLength).toBe(4);
+    expect(await lunaClip('Mars is far.', fetcher, undefined, { stream: true })).toMatchObject({ from: 'memory' });
+    expect(speakCalls(fetcher)).toBe(1);
+  });
+
   it('settles with nothing when offline, so the browser speaks', async () => {
     const offline = vi.fn(async () => {
       throw new TypeError('offline');

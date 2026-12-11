@@ -5,6 +5,7 @@
  * SiteLine.
  */
 import { type Clip, loadLines, lunaClip } from './lunaAudio';
+import { canStreamAudio, type StreamPlayer, streamPlayer } from './streamAudio';
 
 interface RecognitionResult {
   readonly isFinal: boolean;
@@ -185,7 +186,7 @@ export interface Speech {
    * Settles as the line starts to sound, naming where its audio came from (`browser` for the browser's own voice), or
    * `none` when it never does (stopped first, or nothing to say).
    */
-  started: Promise<Clip['from'] | 'browser' | 'none'>;
+  started: Promise<Clip['from'] | 'stream' | 'browser' | 'none'>;
   stop: () => void;
 }
 
@@ -237,13 +238,18 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
   const words = speakable(text).slice(0, MAX_SPEAK_CHARS);
   const abort = new AbortController();
   const out = audio;
-  const clip: Promise<{ buffer: AudioBuffer; voice: Clip['voice']; from: Clip['from'] } | null> =
+  type Ready =
+    | { buffer: AudioBuffer; voice: Clip['voice']; from: Clip['from'] }
+    | { player: StreamPlayer; full: Promise<ArrayBuffer | null>; voice: Clip['voice'] };
+  const clip: Promise<Ready | null> =
     !words || !out
       ? Promise.resolve(null)
       : (async () => {
           try {
-            const made = await lunaClip(words, fetcher, abort.signal);
+            const made = await lunaClip(words, fetcher, abort.signal, { stream: canStreamAudio() });
             if (!made) return null;
+            // Arriving from the server: it starts buffering for play now, while earlier lines are still speaking.
+            if ('stream' in made) return { player: streamPlayer(made.stream), full: made.full, voice: made.voice };
             return { buffer: await out.decodeAudioData(made.bytes), voice: made.voice, from: made.from };
           } catch {
             // Audio that wouldn't decode: the browser speaks this line.
@@ -251,7 +257,10 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
           }
         })();
   return {
-    cancel: () => abort.abort(),
+    cancel: () => {
+      abort.abort();
+      void clip.then((made) => made && 'player' in made && made.player.close());
+    },
     play: () => {
       let stopped = false;
       let stopNow = () => {};
@@ -261,12 +270,33 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
       });
       const done = (async (): Promise<Awaited<Speech['done']>> => {
         if (!words) return 'none';
-        const made = await clip;
-        if (stopped) return 'none';
-        if (made && out) {
+        let made = await clip;
+        if (stopped) {
+          if (made && 'player' in made) made.player.close();
+          return 'none';
+        }
+        if (made && 'player' in made) {
+          const { player, full, voice } = made;
+          stopNow = () => player.close();
+          const played = await player.play(() => markStarted('stream'));
+          player.close();
+          if (played || stopped) return stopped ? 'none' : voice;
+          // It couldn't play as it streamed in (blocked, or a format this browser's player refuses): the whole clip,
+          // the way every line used to be played, once it is in.
+          const bytes = await Promise.race([full, new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
+          made = null;
+          try {
+            if (bytes && out && !stopped) made = { buffer: await out.decodeAudioData(bytes), voice, from: 'server' };
+          } catch {
+            // Wouldn't decode either: the browser's voice below.
+          }
+          if (stopped) return 'none';
+        }
+        if (made && 'buffer' in made && out) {
+          const line = made;
           await new Promise<void>((resolve) => {
             const src = out.createBufferSource();
-            src.buffer = made.buffer;
+            src.buffer = line.buffer;
             src.connect(out.destination);
             src.onended = () => resolve();
             stopNow = () => {
@@ -278,9 +308,9 @@ export function prepareLuna(text: string, language: string, fetcher: typeof fetc
               resolve();
             };
             src.start();
-            markStarted(made.from);
+            markStarted(line.from);
           });
-          return made.voice;
+          return line.voice;
         }
         await browserSay(
           words,

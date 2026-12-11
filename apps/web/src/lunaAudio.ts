@@ -33,6 +33,17 @@ export interface Clip {
 }
 
 /**
+ * A line still arriving from the server, for playing while it streams in: `stream` is the audio as it comes, and `full`
+ * settles with the whole clip once it is in (then remembered like any other), or null if it never completes.
+ */
+export interface StreamClip {
+  stream: ReadableStream<Uint8Array>;
+  full: Promise<ArrayBuffer | null>;
+  voice: LunaVoice;
+  from: 'server';
+}
+
+/**
  * A short, stable name for a line's words (FNV-1a, 32 bits, with the length), the same in the browser and in Node. The
  * index keeps the words too, so a ready-made line is only ever played for exactly the words it says.
  */
@@ -121,13 +132,15 @@ async function store(key: string, bytes: ArrayBuffer, voice: LunaVoice): Promise
 /**
  * The audio for one line of Luna's words, from the quickest place that has it; null when none does, and the browser's
  * own voice should say it. Each step's failure only moves on to the next, so this never does worse than asking the
- * server alone.
+ * server alone. With `stream`, a line the server makes comes back as it arrives (a StreamClip), to start playing
+ * sooner.
  */
 export async function lunaClip(
   words: string,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
-): Promise<Clip | null> {
+  { stream = false }: { stream?: boolean } = {},
+): Promise<Clip | StreamClip | null> {
   const key = lineKey(words);
 
   const ready = await loadLines(fetcher);
@@ -169,6 +182,18 @@ export async function lunaClip(
     if (isAudio(res)) {
       const voice: LunaVoice = res.headers.get('X-Luna-Voice') === 'cartesia' ? 'cartesia' : 'aura';
       serverVoice = voice;
+      if (stream && res.body) {
+        const [play, rest] = res.body.tee();
+        const full = new Response(rest).arrayBuffer().then(
+          (bytes) => {
+            keep(key, bytes, voice);
+            void store(key, bytes, voice);
+            return bytes;
+          },
+          () => null,
+        );
+        return { stream: play, full, voice, from: 'server' };
+      }
       const bytes = await res.arrayBuffer();
       keep(key, bytes, voice);
       void store(key, bytes, voice);
